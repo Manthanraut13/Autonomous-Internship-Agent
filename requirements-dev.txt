@@ -1,0 +1,7 @@
+# Local development and CI test dependencies
+-r requirements-worker.txt
+
+pytest
+pytest-cov
+respx
+alembic

@@ -1,126 +1,124 @@
-#!/usr/bin/env python
 """
 run_pipeline.py
-===============
-CLI frontend for the shared pipeline core (tools/pipeline_core.py).
-
-All scraping, filtering, scoring and delivery logic lives in the core and is
-shared with the SSE dashboard stream in main.py; this file only renders the
-progress events for the terminal.
-
-Usage:
-    python run_pipeline.py
-    python run_pipeline.py --target 25 --threshold 70
-    python run_pipeline.py --dry-run
+---------------
+CLI entrypoint for the decoupled 5-stage multi-user pipeline:
+    prepare -> ingest -> enrich -> match -> review -> notify -> retention (or `all`).
 """
 
-import argparse
-import logging
-import sys
-import os
-from typing import Any, Dict
+from __future__ import annotations
 
-# Ensure project root is on the import path
-BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+import argparse
+import json
+import logging
+import os
+import sys
+from typing import Any, Dict, List, Optional
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from config.settings import settings
-from db.database import init_db
-from tools.pipeline_core import process_jobs
-
-# Force UTF-8 output on Windows
-if sys.stdout.encoding != "utf-8":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
+from tools.log_filter import SecretRedactingFilter
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s  %(levelname)-8s  %(message)s",
     datefmt="%H:%M:%S",
 )
+logging.getLogger().addFilter(SecretRedactingFilter())
 logger = logging.getLogger(__name__)
 
-# Ensure tables exist
-init_db()
+
+def run_cli(
+    stage: str = "all",
+    sources: Optional[List[str]] = None,
+    run_id: Optional[str] = None,
+    trigger: str = "cron",
+    time_budget_mins: float = 35.0,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Execute one or all stages of the v3 pipeline."""
+    from db.database import get_db_context, init_db
+    from pipeline.enrich import run_enrich
+    from pipeline.ingest import run_ingest
+    from pipeline.match import run_match
+    from pipeline.notify import run_notify
+    from pipeline.retention import run_retention
+    from pipeline.review import run_review
+    from pipeline.run_manager import WallClockBudget, finish_run, load_or_start_run
+
+    init_db()
+    gh_run_url = None
+    if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_REPOSITORY") and os.environ.get("GITHUB_RUN_ID"):
+        gh_run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+
+    summary: Dict[str, Any] = {"stage": stage, "dry_run": dry_run}
+
+    with get_db_context() as db:
+        run_obj = load_or_start_run(db, run_id=run_id, trigger=trigger, gh_run_url=gh_run_url)
+        active_run_id = run_obj.id
+        summary["run_id"] = str(active_run_id)
+        budget = WallClockBudget(started_at=run_obj.started_at, target_mins=20.0, hard_cap_mins=time_budget_mins)
+
+        if stage == "prepare":
+            gh_out = os.environ.get("GITHUB_OUTPUT")
+            if gh_out:
+                with open(gh_out, "a", encoding="utf-8") as fh:
+                    fh.write(f"run_id={active_run_id}\n")
+            return summary
+
+        try:
+            if stage in ("ingest", "all"):
+                summary["ingest"] = run_ingest(db, active_run_id, target_sources=sources, dry_run=dry_run)
+            if stage in ("enrich", "all") and not budget.should_stop_hard():
+                summary["enrich"] = run_enrich(db, active_run_id)
+            if stage in ("match", "all") and not budget.should_stop_hard():
+                summary["match"] = run_match(db, active_run_id)
+            if stage in ("review", "all") and not budget.should_stop_hard():
+                summary["review"] = run_review(db, active_run_id, budget=budget)
+            if stage in ("notify", "all"):
+                summary["notify"] = run_notify(db, active_run_id, budget=budget, dry_run=dry_run)
+            if stage in ("retention", "all") and not dry_run:
+                summary["retention"] = run_retention(db)
+
+            final_status = "partial" if budget.should_stop_hard() else "completed"
+            if stage == "all" or stage in ("notify", "retention"):
+                finish_run(db, active_run_id, status=final_status, stage=stage, stats=summary)
+            summary["status"] = final_status
+        except Exception as exc:
+            logger.error("Pipeline stage '%s' failed: %s", stage, exc, exc_info=True)
+            finish_run(db, active_run_id, status="failed", stage=stage, stats={"error": str(exc)})
+            raise
+
+    return summary
 
 
-def run(target_matches: int = 25, threshold: int = 70, dry_run: bool = False) -> Dict[str, Any]:
-    """
-    Executes the shared pipeline (tools.pipeline_core.process_jobs) and prints
-    its progress events. Returns the final outcome dict from the pipeline.
-    """
-    print("\n" + "=" * 65)
-    print("  🚀  AUTONOMOUS INTERNSHIP AGENT — SEMANTIC MATCHING PIPELINE")
-    print("=" * 65)
-
-    outcome: Dict[str, Any] = {"status": "error", "message": "Pipeline did not run."}
-
-    for event in process_jobs(target_matches=target_matches, threshold=threshold,
-                              source="cli", dry_run=dry_run):
-        step = event.get("step", "?")
-        print(f"[{step.upper()}] {event.get('message', '')}")
-        if step in ("complete", "aborted", "error"):
-            outcome = event.get("data") or {"status": step}
-
-    print(f"\n{'━' * 65}")
-    print("📊 Pipeline Execution Summary:")
-    print(f"   • Status: {outcome.get('status', 'unknown')}")
-    print(f"   • Total Scraped Across All Portals: {outcome.get('total_scraped', 0)}")
-    print(f"   • Cross-run Duplicates Filtered: {outcome.get('duplicate_skipped', 0)}")
-    print(f"   • Low Semantic Match Pre-filtered (<15): {outcome.get('semantic_filtered', 0)}")
-    print(f"   • Qualified Matches ({threshold}+ score): {outcome.get('jobs_matched', 0)}")
-    print(f"   • Unscored (no real JD — apply link only): {outcome.get('jobs_unscored', 0)}")
-    breakdown = outcome.get("platform_breakdown") or {}
-    if breakdown:
-        print(f"   • Platform Breakdown: {breakdown}")
-    if outcome.get("csv_path"):
-        print(f"   • CSV report: {outcome['csv_path']}")
-    print(f"{'━' * 65}")
-
-    status = outcome.get("status", "error")
-    if status == "success":
-        print(f"\n  ✅  PIPELINE COMPLETE — {outcome.get('jobs_matched', 0)} QUALIFIED + "
-              f"{outcome.get('jobs_unscored', 0)} UNSCORED (APPLY LINK ONLY) LISTINGS DELIVERED")
-    elif status == "aborted":
-        print("\n  ⛔  PIPELINE ABORTED")
-    else:
-        print(f"\n  ❌  PIPELINE FAILED — {outcome.get('message', 'unknown error')}")
-
-    return outcome
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# CLI
-# ──────────────────────────────────────────────────────────────────────────────
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Run the autonomous AI internship agent pipeline"
-    )
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Autonomous Internship Agent v3 Pipeline CLI")
     parser.add_argument(
-        "--target", "-t",
-        type=int,
-        default=25,
-        help="Target number of unique matched jobs to return (default: 25)",
+        "--stage",
+        choices=["prepare", "ingest", "enrich", "match", "review", "notify", "retention", "all"],
+        default="all",
     )
-    parser.add_argument(
-        "--threshold",
-        type=int,
-        default=settings.match_score_threshold,
-        help=f"Minimum match score threshold (default: {settings.match_score_threshold})",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Execute scraping and matching without sending email or WhatsApp notifications",
-    )
+    parser.add_argument("--sources", default="", help="Comma-separated source keys for ingest")
+    parser.add_argument("--run-id", default=None, help="Existing pipeline_runs UUID")
+    parser.add_argument("--trigger", choices=["cron", "manual"], default="cron")
+    parser.add_argument("--time-budget-mins", type=float, default=35.0)
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    run(
-        target_matches=args.target,
-        threshold=args.threshold,
+    src_list = [s.strip() for s in args.sources.split(",") if s.strip()] or None
+    result = run_cli(
+        stage=args.stage,
+        sources=src_list,
+        run_id=args.run_id,
+        trigger=args.trigger,
+        time_budget_mins=args.time_budget_mins,
         dry_run=args.dry_run,
     )
+    print(json.dumps(result, indent=2, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

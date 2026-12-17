@@ -1,106 +1,83 @@
-"""
-Tests for is_explicit_tech_job in tools/semantic_matcher.py (issue: dead
-substring pre-filter).
+"""Tests for hardened resume_parser (PDF security, PII stripping, multi-field skills) and run_pipeline CLI."""
 
-The old gate used `k in text`, so "ai" matched "email", "available" and
-"maintain", and "intern" matched "international" — practically every listing
-was "explicit tech" and the semantic pre-filter never ran. The fix anchors
-every keyword with word boundaries; these tests pin both directions: the old
-false positives must now be rejected, and legitimate tech phrasings (including
-plural/gerund forms the old substring covered) must still pass.
-"""
+from __future__ import annotations
 
 import os
 import sys
 
+import fitz
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tools.semantic_matcher import is_explicit_tech_job
+from pipeline.job_extractor import extract_job_facts_rules
+from tools.resume_parser import (
+    MAX_PDF_BYTES,
+    compute_resume_hash,
+    parse_resume_bytes,
+    strip_pii,
+    validate_pdf_bytes,
+)
 
 
-# ── The core bug: substring false positives must be gone ─────────────────────
-
-def test_ai_substring_in_email_does_not_match():
-    assert not is_explicit_tech_job("Office Coordinator", "Manage the shared email inbox and calendars")
-
-
-def test_ai_substring_in_available_does_not_match():
-    assert not is_explicit_tech_job("Retail Associate", "Weekend shifts available, staff discounts included")
+def _make_pdf_bytes(text: str, pages: int = 1) -> bytes:
+    doc = fitz.open()
+    for _ in range(pages):
+        page = doc.new_page()
+        page.insert_text((72, 72), text)
+    return doc.tobytes()
 
 
-def test_ai_substring_in_maintain_does_not_match():
-    assert not is_explicit_tech_job("Facilities Technician", "Maintain building systems and equipment")
+def test_pdf_validation_rejects_spoofed_oversized_and_too_many_pages():
+    with pytest.raises(ValueError, match="%PDF-"):
+        validate_pdf_bytes(b"NOT_A_PDF_HEADER")
+
+    with pytest.raises(ValueError, match="maximum allowed size"):
+        validate_pdf_bytes(b"%PDF-1.4" + b"0" * MAX_PDF_BYTES)
+
+    too_many = _make_pdf_bytes("Page", pages=11)
+    with pytest.raises(ValueError, match="maximum allowed 10 pages"):
+        validate_pdf_bytes(too_many)
 
 
-def test_ml_substring_in_html_does_not_match():
-    assert not is_explicit_tech_job("Content Writer", "Write and edit html pages for the blog")
-
-
-def test_intern_substring_in_international_does_not_match():
-    assert not is_explicit_tech_job("International Sales Manager", "Grow enterprise accounts across EMEA")
-
-
-# ── Legitimate tech listings must still pass (no coverage regression) ────────
-
-def test_plain_ai_word_matches():
-    assert is_explicit_tech_job("AI Engineer Intern", "Build ML pipelines")
-
-
-def test_capitalized_ai_matches():
-    assert is_explicit_tech_job("Software Engineer", "Work on our AI platform team")
-
-
-def test_ai_hyphenated_matches():
-    assert is_explicit_tech_job("Developer", "Build AI-powered agents for customers")
-
-
-def test_ml_whole_word_matches_but_not_html():
-    assert is_explicit_tech_job("Research Assistant", "Train ML models on multimodal data")
-
-
-def test_python_matches():
-    assert is_explicit_tech_job("Backend Intern", "Python services with FastAPI")
-
-
-def test_llm_genai_nlp_match():
-    assert is_explicit_tech_job("GenAI Intern", "Fine-tune LLMs; NLP experience is a plus")
-
-
-def test_software_engineering_gerund_matches():
-    # Old substring covered "software engineering"; keep that coverage.
-    assert is_explicit_tech_job("Software Engineering Intern", "Rotational program")
-
-
-def test_engineer_plural_and_gerund_match():
-    assert is_explicit_tech_job("Deep Learning Engineer", "Deploy vision models")
-    assert is_explicit_tech_job("Graduate", "Join our engineering rotation program")
-
-
-def test_data_scientist_matches():
-    # Old substring "data science" missed "data scientist"; the fix covers both.
-    assert is_explicit_tech_job("Data Scientist Intern", "Experimentation and A/B testing")
-
-
-def test_description_only_mention_matches():
-    assert is_explicit_tech_job("Research Analyst", "Support teams deploying machine learning models in production")
-
-
-# ── Non-tech roles must now be filterable ────────────────────────────────────
-
-def test_hr_role_is_not_explicit_tech():
-    assert not is_explicit_tech_job(
-        "Senior HR Business Partner",
-        "Drive talent strategy, employee engagement and performance management cycles."
+def test_strip_pii_and_multi_field_resume_parsing():
+    raw = (
+        "Jane Doe\n"
+        "jane.doe@example.com | +1 415 555 0199 | https://linkedin.com/in/janedoe\n"
+        "Address: 123 Market St, San Francisco 94105\n"
+        "Skills: Figma, UI/UX, Wireframing, Prototyping, User Research\n"
+        "Education: B.Des Interaction Design (Expected 2026)\n"
     )
+    pdf_bytes = _make_pdf_bytes(raw)
+    parsed = parse_resume_bytes(pdf_bytes)
+
+    assert "Figma" in parsed["skills"]
+    assert "UI/UX" in parsed["skills"]
+    assert parsed["experience_level"] == "intern"
+    assert len(parsed["resume_hash"]) == 64
+    assert compute_resume_hash(parsed["resume_text"]) == parsed["resume_hash"]
+
+    # PII must not appear in profile_digest
+    digest = parsed["profile_digest"]
+    assert "jane.doe@example.com" not in digest
+    assert "555 0199" not in digest
+    assert "linkedin.com/in/janedoe" not in digest
+    assert "123 Market St" not in digest
+
+    # Direct strip_pii check
+    redacted = strip_pii(raw)
+    assert "[EMAIL]" in redacted
+    assert "[PHONE]" in redacted
+    assert "[URL]" in redacted
+    assert "[ADDRESS]" in redacted
 
 
-def test_sales_role_is_not_explicit_tech():
-    assert not is_explicit_tech_job(
-        "Sales Manager",
-        "Own the CRM pipeline, quarterly quotas and territory planning for enterprise accounts."
+def test_job_extractor_supports_non_tech_domains():
+    facts = extract_job_facts_rules(
+        "Finance & Valuation Intern",
+        "Assist with DCF, Financial Modeling, Excel, and Accounting analysis.",
     )
-
-
-def test_empty_inputs_are_not_tech():
-    assert not is_explicit_tech_job("", "")
-    assert not is_explicit_tech_job(None, None)
+    assert facts["seniority"] == "intern"
+    assert facts["domain"] == "finance"
+    assert "Excel" in facts["required_skills"]
+    assert "DCF" in facts["required_skills"]

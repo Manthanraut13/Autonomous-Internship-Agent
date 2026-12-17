@@ -1,21 +1,25 @@
 """
-In-memory brute-force guard for the admin login endpoint (single-process app).
+In-memory sliding-window rate limiter for security-sensitive endpoints
+(invite redemption, resume uploads, company suggestions, BYO key updates).
 """
 
 import time
 from collections import deque
-from typing import Callable, Dict, Deque
+from typing import Callable, Deque, Dict
 
 
 class LoginRateLimiter:
-    """Per-key failure tracker with a sliding-window lockout.
+    """Per-key attempt/failure tracker with a sliding-window lockout.
 
-    In-memory only: correct for this single-process FastAPI app; would need a
-    shared store (e.g. Redis) if the app ever runs multiple workers.
+    In-memory only: suitable for single-process FastAPI deployments.
     """
 
-    def __init__(self, max_failures: int = 5, window_secs: float = 900.0,
-                 clock: Callable[[], float] = time.time):
+    def __init__(
+        self,
+        max_failures: int = 5,
+        window_secs: float = 900.0,
+        clock: Callable[[], float] = time.time,
+    ):
         self.max_failures = max_failures
         self.window_secs = window_secs
         self._clock = clock
@@ -29,6 +33,13 @@ class LoginRateLimiter:
         self._prune(key)
         self._failures.setdefault(key, deque()).append(self._clock())
 
+    def record_attempt(self, key: str) -> bool:
+        """Record an attempt and return True if allowed, False if rate-limited."""
+        if self.locked_out(key):
+            return False
+        self.record_failure(key)
+        return True
+
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)
 
@@ -38,3 +49,6 @@ class LoginRateLimiter:
             cutoff = self._clock() - self.window_secs
             while q and q[0] < cutoff:
                 q.popleft()
+
+
+SlidingWindowRateLimiter = LoginRateLimiter

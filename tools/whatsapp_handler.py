@@ -30,6 +30,10 @@ def _get_twilio_client() -> Client:
     """Initialise and return the Twilio REST client."""
     if Client is None:
         raise ImportError("Twilio SDK not installed. Run `pip install twilio`.")
+    if not settings.twilio_account_sid or not settings.twilio_auth_token:
+        raise ValueError(
+            "Twilio credentials (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN) are not configured."
+        )
     return Client(settings.twilio_account_sid, settings.twilio_auth_token)
 
 

@@ -1,297 +1,227 @@
-"""
-Smoke tests for the shared pipeline core (tools/pipeline_core.py, issue #5):
-one implementation of scrape → dedup → guardrail → score → deliver, consumed
-by both the CLI and the SSE dashboard.
+"""End-to-end tests for the decoupled 5-stage v3 pipeline (`INGEST -> ENRICH -> MATCH -> REVIEW -> NOTIFY -> RETENTION`)."""
 
-All external seams (scrapers, LLM, embedder, DB, CSV, email, WhatsApp) are
-monkeypatched, so these tests run fully offline and fast.
-"""
+from __future__ import annotations
 
-import contextlib
 import os
 import sys
+import uuid
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import tools.pipeline_core as core
-from db.models import Job
-from tools.pipeline_core import passes_date_gate, build_job_card
+from db.models import Base, Company, Job, JobFact, Notification, PipelineEvent, PipelineRun, Source, User, UserJobMatch, UserPreference, UserProfile
+from pipeline.enrich import run_enrich
+from pipeline.ingest import run_ingest, upsert_job
+from pipeline.match import run_match
+from pipeline.notify import run_notify
+from pipeline.query_planner import build_ingest_plan
+from pipeline.retention import run_retention
+from pipeline.review import run_review
+from pipeline.run_manager import WallClockBudget, start_run
+from sources.base import FetchResult, RawJob, SourceAdapter
+from sources.registry import get_adapter, register_adapter
 
 
-# ── Fakes ────────────────────────────────────────────────────────────────────
-
-class FakeDB:
-    def __init__(self):
-        self.added = []
-
-    def add(self, obj):
-        self.added.append(obj)
-
-    def commit(self):
-        pass
-
-
-class FakeEmbedder:
-    def __init__(self, resume_path):
-        self.chunks = ["section-1", "section-2"]
-
-    def compute_semantic_score(self, desc, title):
-        return 88.0
-
-
-def make_job(company, link, desc, posted_at=None, title="AI Engineer Intern", location="Bengaluru, India"):
-    return {
-        "title": title,
-        "company": company,
-        "link": link,
-        "apply_url": link,
-        "description": desc,
-        "location": location,
-        "source": "fakeboard",
-        "posted_at": posted_at or datetime.now(timezone.utc).replace(tzinfo=None),
-    }
-
-
-GOOD_DESC = "Build LLM agents in Python. " * 20        # >400 chars → scored
-SYNTHETIC_DESC = "AI Intern position at Beta. Location: India."  # <400 chars → unscored
-
-
-@pytest.fixture
-def patched(monkeypatch, tmp_path):
-    resume = tmp_path / "resume.pdf"
-    resume.write_bytes(b"%PDF-fake")
-
-    fake_db = FakeDB()
-    csv_calls = {}
-
-    @contextlib.contextmanager
-    def fake_db_context():
-        yield fake_db
-
-    def fake_match(resume_text, desc):
-        if len(desc.strip()) < core.MIN_LLM_DESCRIPTION_CHARS:
-            return {"score": None, "reasoning": "Unscored — no real job description available.",
-                    "key_matches": [], "gaps": []}
-        return {"score": 85, "reasoning": "Strong fit.", "key_matches": ["python"], "gaps": []}
-
-    def fake_csv(jobs, filename):
-        csv_calls["jobs"] = list(jobs)
-        csv_calls["filename"] = filename
-        return os.path.join("data", filename)
-
-    monkeypatch.setattr(core, "find_resume", lambda: str(resume))
-    monkeypatch.setattr(core, "get_resume_text", lambda p: "Python developer building LLM agents")
-    monkeypatch.setattr(core, "ResumeEmbedder", FakeEmbedder)
-    monkeypatch.setattr(core, "get_search_queries_from_resume", lambda p: ["AI Intern"])
-    monkeypatch.setattr(core, "cleanup_expired_rejected_jobs", lambda max_age_hours=24: 0)
-    monkeypatch.setattr(core, "get_existing_db_signatures", lambda: ({"https://old/1"}, set(), set()))
-    monkeypatch.setattr(core, "fetch_full_job_description", lambda link: None)
-    monkeypatch.setattr(core, "match_resume_to_job", fake_match)
-    monkeypatch.setattr(core, "export_jobs_to_csv", fake_csv)
-    monkeypatch.setattr(core, "send_csv_email", lambda path, count: True)
-    monkeypatch.setattr(core, "send_whatsapp_summary", lambda phone, jobs: True)
-    monkeypatch.setattr(core, "get_db_context", fake_db_context)
-    monkeypatch.setattr(core, "settings", SimpleNamespace(
-        whatsapp_from="+1000", user_whatsapp_number="+2000", recipient_email="me@example.com"))
-    monkeypatch.setattr(core.time, "sleep", lambda s: None)  # no 1.5s LLM rate-limit waits
-
-    def run_with(jobs, fallback_jobs=None, **kwargs):
-        pending = {"jobs": list(jobs)}
-
-        def primary_fn(query, limit, days, offset):
-            # Each query gets its own page; this fake serves one page total.
-            page = pending["jobs"]
-            pending["jobs"] = []
-            return page
-
-        platforms = [{"name": "FakeBoard", "source": "fakeboard", "fn": primary_fn, "quota": 10}]
-        monkeypatch.setattr(core, "get_scraper_platforms", lambda: platforms)
-        if fallback_jobs is None:
-            monkeypatch.setattr(core, "get_fallback_platforms", lambda: [])
-        else:
-            pending_fb = {"jobs": list(fallback_jobs)}
-
-            def fallback_fn(query, limit, days, offset):
-                page = pending_fb["jobs"]
-                pending_fb["jobs"] = []
-                return page
-
-            monkeypatch.setattr(core, "get_fallback_platforms", lambda: [
-                {"name": "FakeFallback", "source": "fakefallback",
-                 "fn": fallback_fn, "quota": 5}])
-        monkeypatch.setattr(core, "fetch_linkedin_jobs", lambda **kw: [])
-        events = list(core.process_jobs(target_matches=5, threshold=70, **kwargs))
-        return events, fake_db, csv_calls
-
-    return run_with
-
-
-# ── The run: scored + unscored + stale-dropped ───────────────────────────────
-
-def test_mixed_run_outcome(patched):
-    events, fake_db, csv_calls = patched([
-        make_job("Acme", "https://j/good", GOOD_DESC),
-        make_job("Beta", "https://j/short", SYNTHETIC_DESC, title="AI Intern"),
-        make_job("OldCo", "https://j/stale", GOOD_DESC, title="ML Intern",
-                 posted_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=10)),
-    ])
-
-    last = events[-1]
-    assert last["step"] == "complete"
-    data = last["data"]
-    assert data["status"] == "success"
-    assert data["jobs_matched"] == 1
-    assert data["jobs_unscored"] == 1
-    assert data["total_scraped"] == 3
-    assert data["email_sent"] is True
-    assert data["whatsapp_sent"] is True
-    assert data["csv_path"] == os.path.join("data", csv_calls["filename"])
-
-    # Stale job was dropped by the 24h date gate before scoring
-    assert not any("OldCo" in e["message"] for e in events)
-
-    # DB: scored + unscored saved; stale not saved
-    saved_jobs = [o for o in fake_db.added if isinstance(o, Job)]
-    assert len(saved_jobs) == 2
-    by_score = {j.company: j.match_score for j in saved_jobs}
-    assert by_score["Acme"] == 85
-    assert by_score["Beta"] is None
-
-    # CSV receives both delivered listings
-    assert sorted(j["company"] for j in csv_calls["jobs"]) == ["Acme", "Beta"]
-
-
-def test_duplicate_and_guardrail_still_apply(patched):
-    # The dup link is pre-seeded as an existing DB signature; Indore, India passes
-    # the location guardrail, but "New York, USA" must be filtered out.
-    events, fake_db, _ = patched([
-        make_job("DupeCo", "https://old/1", GOOD_DESC),          # exact DB link duplicate
-        make_job("USCo", "https://j/us", GOOD_DESC, title="AI Intern",
-                 location="New York, USA"),                      # fails India guardrail
-    ])
-    last = events[-1]
-    assert last["step"] == "complete"
-    assert last["data"]["jobs_matched"] == 0
-    assert last["data"]["jobs_unscored"] == 0
-    assert last["data"]["duplicate_skipped"] == 1
-    assert not any(o for o in fake_db.added if isinstance(o, Job))
-
-
-def test_unscored_only_run_saves_but_never_emails(patched):
-    events, fake_db, csv_calls = patched([
-        make_job("Beta", "https://j/short", SYNTHETIC_DESC, title="AI Intern"),
-    ])
-    last = events[-1]
-    assert last["step"] == "complete"
-    data = last["data"]
-    assert data["jobs_matched"] == 0
-    assert data["jobs_unscored"] == 1
-    assert data["email_sent"] is False          # no qualified matches → no email
-    assert data["csv_path"]                    # but CSV still exported
-    saved_jobs = [o for o in fake_db.added if isinstance(o, Job)]
-    assert len(saved_jobs) == 1 and saved_jobs[0].match_score is None
-
-
-def test_dry_run_skips_email_and_whatsapp(patched):
-    events, _, _ = patched(
-        [make_job("Acme", "https://j/good", GOOD_DESC)],
-        dry_run=True,
+@pytest.fixture()
+def db_session():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
     )
-    data = events[-1]["data"]
-    assert data["email_sent"] is False
-    assert data["whatsapp_sent"] is False
-    assert data["jobs_matched"] == 1
-    assert any("DRY RUN" in e["message"] for e in events)
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+    with SessionLocal() as db:
+        db.add(Source(key="remotive", display_name="Remotive", kind="aggregator_api", globally_enabled=True, status="healthy"))
+        db.add(Source(key="ats_greenhouse", display_name="Greenhouse", kind="ats_api", globally_enabled=True, status="healthy"))
+        db.add(Source(key="down_src", display_name="Down", kind="feed", globally_enabled=True, status="down"))
+        db.commit()
+        yield db
+    engine.dispose()
 
 
-def test_abort_saves_nothing(patched):
-    calls = {"n": 0}
+def test_query_planner_round_robin_and_watchlist_priority(db_session):
+    u1, u2 = uuid.uuid4(), uuid.uuid4()
+    db_session.add(User(id=u1, email="u1@example.com", status="active"))
+    db_session.add(User(id=u2, email="u2@example.com", status="active"))
+    c_normal = Company(id=uuid.uuid4(), name="NormalCo", status="verified", ats_type="greenhouse", ats_slug="normal")
+    c_watch = Company(id=uuid.uuid4(), name="WatchCo", status="verified", ats_type="greenhouse", ats_slug="watch")
+    db_session.add_all([c_normal, c_watch])
+    db_session.add(UserPreference(user_id=u1, target_roles=["AI Intern", "ML Intern"], fields=[], include_keywords=[], exclude_keywords=[], exclude_companies=[], locations=[], job_types=[], enabled_sources=[], watchlist_company_ids=[str(c_watch.id)], muted_company_ids=[]))
+    db_session.add(UserPreference(user_id=u2, target_roles=["Product Intern", "Figma"], fields=[], include_keywords=[], exclude_keywords=[], exclude_companies=[], locations=[], job_types=[], enabled_sources=[], watchlist_company_ids=[], muted_company_ids=[]))
+    db_session.commit()
 
-    def abort_after_two():
-        calls["n"] += 1
-        return calls["n"] > 2
+    plan = build_ingest_plan(db_session)
+    assert "down_src" not in plan.queries_by_source
+    assert "down_src" in plan.skipped_sources
+    # Round-robin: u1[0], u2[0], u1[1], u2[1]
+    assert plan.queries_by_source["remotive"][:4] == ["AI Intern", "Product Intern", "ML Intern", "Figma"]
+    # Watchlisted company appears first
+    assert plan.companies[0]["name"] == "WatchCo"
 
-    events, fake_db, _ = patched(
-        [make_job("Acme", "https://j/good", GOOD_DESC)],
-        should_abort=abort_after_two,
+
+def test_ingest_dedupe_prefers_direct_ats_and_filter_before_store(db_session):
+    run = start_run(db_session, trigger="manual")
+    agg_job = RawJob(
+        title="Software Engineering Intern",
+        company="Acme",
+        canonical_url="https://example.com/jobs/1",
+        apply_url="https://aggregator.example/apply/1",
+        source_key="remotive",
+        description="Build Python services and APIs.",
+        is_direct_ats=False,
     )
-    assert events[-1]["step"] == "aborted"
-    assert events[-1]["data"]["status"] == "aborted"
-    assert not any(isinstance(o, Job) for o in fake_db.added)
-
-
-def test_missing_resume_yields_error_event(monkeypatch):
-    monkeypatch.setattr(core, "find_resume",
-                        lambda: (_ for _ in ()).throw(FileNotFoundError("No resume found. Place Manthan_Raut.pdf in the project root.")))
-    events = list(core.process_jobs())
-    assert events[-1]["step"] == "error"
-    assert "No resume found" in events[-1]["message"]
-
-
-# ── Pure helpers ─────────────────────────────────────────────────────────────
-
-def test_date_gate_fresh_naive_passes():
-    assert passes_date_gate(datetime.now(timezone.utc).replace(tzinfo=None), 24)
-
-
-def test_date_gate_old_naive_fails():
-    assert not passes_date_gate(datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=48), 24)
-
-
-def test_date_gate_old_aware_fails():
-    old = datetime.now(timezone.utc) - timedelta(hours=48)
-    assert not passes_date_gate(old, 24)
-
-
-def test_date_gate_naive_treated_as_utc():
-    # A naive timestamp 25h old must fail (naive == UTC), not pass as "local".
-    assert not passes_date_gate(datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=25), 24)
-
-
-def test_date_gate_parseable_strings_are_checked():
-    fresh = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
-    stale = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
-    assert passes_date_gate(fresh, 24)
-    assert not passes_date_gate(stale, 24)
-
-
-def test_date_gate_unparseable_string_is_rejected():
-    # Recency cannot be verified → must not slip through (issue #11).
-    assert not passes_date_gate("sometime last year", 24)
-    assert not passes_date_gate("N/A", 24)
-
-
-def test_date_gate_missing_date_passes():
-    # No date published at all → cannot be stale by date; keep the listing.
-    assert passes_date_gate(None, 24)
-    assert passes_date_gate("", 24)
-    assert passes_date_gate("   ", 24)
-
-
-def test_job_card_shape():
-    j = make_job("Acme", "https://j/good", GOOD_DESC)
-    card = build_job_card(j, 85, "fit", 88.0, "internship", "remote", 3)
-    assert card["id"] == -3
-    assert card["match_score"] == 85
-    assert card["work_mode"] == "remote"
-    assert card["status"] == "saved"
-
-
-def test_csv_fallback_node_runs_when_under_target(patched):
-    # Main pass yields 1/5 -> Node 2 (CSV fallback) must be searched, and its
-    # jobs go through the same dedup/guardrail/date-gate/scoring stage.
-    events, fake_db, _ = patched(
-        [make_job("Acme", "https://j/good", GOOD_DESC)],
-        fallback_jobs=[make_job("FallbackCo", "https://j/fb", GOOD_DESC)],
+    ats_job = RawJob(
+        title="Software Engineering Intern",
+        company="Acme",
+        canonical_url="https://boards.greenhouse.io/acme/jobs/1",
+        apply_url="https://boards.greenhouse.io/acme/jobs/1",
+        source_key="ats_greenhouse",
+        description="Build Python services and APIs.",
+        is_direct_ats=True,
+        dedupe_key=agg_job.compute_dedupe_key(),
     )
-    assert events[-1]["data"]["status"] == "success"
-    assert any("Fallback Node Activated" in e["message"] for e in events)
-    assert any("FakeFallback" in e["message"] for e in events)
-    saved = {j.company for j in fake_db.added if isinstance(j, Job)}
-    assert saved == {"Acme", "FallbackCo"}
-    assert events[-1]["data"]["jobs_matched"] == 2
-    assert events[-1]["data"]["total_scraped"] == 2
+    senior_job = RawJob(
+        title="Director of Engineering",
+        company="Acme",
+        canonical_url="https://example.com/jobs/2",
+        source_key="remotive",
+    )
+
+    class _FakeAdapter(SourceAdapter):
+        def __init__(self, key, jobs):
+            self.key = key
+            self.kind = "aggregator_api"
+            self._jobs = jobs
+
+        def fetch(self, queries, companies, **kwargs):
+            return FetchResult(jobs=self._jobs, fetched_count=len(self._jobs))
+
+    orig_rem = get_adapter("remotive")
+    orig_gh = get_adapter("ats_greenhouse")
+    try:
+        register_adapter(_FakeAdapter("remotive", [agg_job, senior_job]))
+        register_adapter(_FakeAdapter("ats_greenhouse", [ats_job]))
+        stats = run_ingest(db_session, run.id)
+    finally:
+        if orig_rem:
+            register_adapter(orig_rem)
+        if orig_gh:
+            register_adapter(orig_gh)
+
+    assert stats["dropped"] == 1
+    assert stats["inserted"] == 1
+    stored = db_session.query(Job).one()
+    assert stored.apply_url == "https://boards.greenhouse.io/acme/jobs/1"
+    assert sorted(stored.sources) == ["ats_greenhouse", "remotive"]
+
+
+def test_enrich_match_notify_idempotency_and_retention(db_session):
+    u1 = uuid.uuid4()
+    db_session.add(User(id=u1, email="design@example.com", status="active"))
+    db_session.add(
+        UserProfile(
+            user_id=u1,
+            headline="Product Design Student",
+            skills=["Figma", "UI/UX", "Prototyping"],
+            education=[],
+            experience=[],
+            experience_level="intern",
+            profile_digest="Level: intern\nSkills: Figma, UI/UX, Prototyping",
+        )
+    )
+    db_session.add(
+        UserPreference(
+            user_id=u1,
+            job_types=["internship"],
+            target_roles=["Design Intern"],
+            fields=["Design"],
+            include_keywords=[],
+            exclude_keywords=[],
+            exclude_companies=[],
+            locations=[],
+            remote_mode="any",
+            max_age_days=7,
+            min_quick_score=10.0,
+            enabled_sources=[],
+            watchlist_company_ids=[],
+            muted_company_ids=[],
+            digest_mode="both",
+        )
+    )
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    j_fresh = Job(
+        id=uuid.uuid4(),
+        dedupe_key="fresh-1",
+        canonical_url="https://example.com/design-intern",
+        apply_url="https://example.com/design-intern",
+        title="Product Design Intern",
+        company="FigmaCo",
+        remote_flag=True,
+        job_type="internship",
+        description="Work with Figma, UI/UX, and Prototyping on our design system.",
+        posted_at=now,
+        first_seen_at=now,
+        last_seen_at=now,
+        source_key="remotive",
+        sources=["remotive"],
+    )
+    j_old_saved = Job(
+        id=uuid.uuid4(),
+        dedupe_key="old-saved",
+        canonical_url="https://example.com/old-saved",
+        title="Old Saved Intern",
+        company="SaveCo",
+        first_seen_at=now - timedelta(days=45),
+        last_seen_at=now - timedelta(days=45),
+        source_key="remotive",
+        sources=["remotive"],
+    )
+    j_old_unmatched = Job(
+        id=uuid.uuid4(),
+        dedupe_key="old-drop",
+        canonical_url="https://example.com/old-drop",
+        title="Old Unmatched Intern",
+        company="DropCo",
+        first_seen_at=now - timedelta(days=45),
+        last_seen_at=now - timedelta(days=45),
+        source_key="remotive",
+        sources=["remotive"],
+    )
+    db_session.add_all([j_fresh, j_old_saved, j_old_unmatched])
+    db_session.flush()
+    db_session.add(UserJobMatch(id=uuid.uuid4(), user_id=u1, job_id=j_old_saved.id, quick_score=80.0, status="saved"))
+    db_session.commit()
+
+    run = start_run(db_session, trigger="manual")
+    e1 = run_enrich(db_session, run.id)
+    assert e1["jobs_enriched"] == 3
+    assert e1["profiles_enriched"] == 1
+
+    # Second enrich skips already-enriched rows
+    e2 = run_enrich(db_session, run.id)
+    assert e2["jobs_enriched"] == 0
+    assert e2["profiles_enriched"] == 0
+
+    m_stats = run_match(db_session, run.id)
+    assert m_stats["matches_upserted"] >= 1
+
+    # Notify idempotency
+    n1 = run_notify(db_session, run.id)
+    n2 = run_notify(db_session, run.id)
+    assert n1["notifications_created"] == 1
+    assert n2["notifications_created"] == 0
+    assert db_session.query(Notification).count() == 1
+
+    # Retention keeps saved old job, deletes unmatched old job
+    ret = run_retention(db_session, job_days=30)
+    assert ret["jobs_deleted"] == 1
+    remaining_keys = {j.dedupe_key for j in db_session.query(Job).all()}
+    assert "old-saved" in remaining_keys
+    assert "old-drop" not in remaining_keys

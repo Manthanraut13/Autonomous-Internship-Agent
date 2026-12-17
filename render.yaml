@@ -1,45 +1,47 @@
-# render.yaml — Declarative deployment configuration for Render
+# render.yaml — Declarative deployment configuration for Render (v3 Multi-User)
 # Docs: https://docs.render.com/infrastructure-as-code
 
 services:
   - type: web
     name: internship-agent
     runtime: python
-    buildCommand: "cd frontend && npm install && npm run build && cd .. && pip install -r requirements.txt"
+    buildCommand: "cd frontend && npm ci && npm run build && cd .. && pip install -r requirements-web.txt"
     startCommand: "uvicorn main:app --host 0.0.0.0 --port $PORT"
-    healthCheckPath: /health
+    healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
         value: "3.11.9"
-      - key: DISABLE_SCHEDULER
-        value: "true"
       - key: DATABASE_URL
-        sync: false  # Must be set manually in Render dashboard
+        sync: false  # Set Supabase transaction pooler (:6543) URL in Render dashboard
+      - key: USE_PGVECTOR
+        value: "false"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: KEY_ENCRYPTION_SECRET
+        sync: false
+      - key: GITHUB_DISPATCH_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
       - key: GROQ_API_KEY
         sync: false
-      - key: ADMIN_USERNAME
-        sync: false
-      - key: ADMIN_PASSWORD
-        sync: false
-      - key: AUTH_SECRET_KEY
-        sync: false
-      - key: RECIPIENT_EMAIL
-        sync: false
-      - key: SENDER_EMAIL
-        sync: false
-      - key: CANDIDATE_NAME
-        sync: false
-      - key: CANDIDATE_EMAIL
-        sync: false
-      - key: TWILIO_ACCOUNT_SID
-        sync: false
-      - key: TWILIO_AUTH_TOKEN
-        sync: false
-      - key: TWILIO_PHONE_NUMBER
-        sync: false
-      - key: USER_WHATSAPP_NUMBER
-        sync: false
-      - key: MATCH_SCORE_THRESHOLD
-        value: "70"
       - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_ANON_KEY
         sync: false

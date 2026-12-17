@@ -1,101 +1,98 @@
 # Autonomous Internship Agent
 
-An enterprise-grade autonomous intelligence system designed to automate end-to-end sourcing, matching, and tracking of high-growth AI and Machine Learning internship openings.
+An autonomous internship sourcing, matching, and application-tracking platform built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, **Groq LLMs**, **Supabase Auth/Postgres**, and **React 19 + TypeScript + Vite**.
 
-The platform continuously monitors top startup job ecosystems, extracts candidate profiles from PDF resumes, performs deep multi-dimensional matching via Groq LLMs, delivers formatted CSV digests via Gmail OAuth 2.0, dispatches WhatsApp alerts via Twilio, and hosts an interactive web dashboard for real-time application pipeline tracking.
+> **Upgrade Status — v3 Multi-User Upgrade (Phase 3 Complete):**  
+> This repository is executing the multi-user upgrade specified in [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md). **Phases 0–3** are complete: 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract, the decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`), all 8 modular FastAPI routers, and the Glacial Precision React 19 onboarding wizard, matches inbox, Kanban tracker, and user settings UI.
 
 ---
 
 ## Table of Contents
 
-- [Key Capabilities](#key-capabilities)
+- [Phase 0 Plain-Language Summary](#phase-0-plain-language-summary)
+- [Phase 1 Plain-Language Summary](#phase-1-plain-language-summary)
+- [Phase 2 Plain-Language Summary](#phase-2-plain-language-summary)
+- [Phase 3 Plain-Language Summary](#phase-3-plain-language-summary)
 - [System Architecture](#system-architecture)
 - [Technical Stack](#technical-stack)
 - [Repository Structure](#repository-structure)
-- [Scoring Rubric & Evaluation Logic](#scoring-rubric--evaluation-logic)
-- [Dashboard & User Interface](#dashboard--user-interface)
 - [Quick Start Guide](#quick-start-guide)
+- [Offline Verification Commands](#offline-verification-commands)
+- [Database Migrations (Alembic)](#database-migrations-alembic)
+- [Capacity & Cost Benchmark (`scripts/load_test.py`)](#capacity--cost-benchmark-scriptsload_testpy)
 - [Environment Configuration](#environment-configuration)
+- [Manual External Verification Checklist](#manual-external-verification-checklist)
 - [Production Deployment](#production-deployment)
-- [API Reference](#api-reference)
+- [Phase 3 Backend API Reference](#phase-3-backend-api-reference)
 - [License & Author](#license--author)
 
 ---
 
-## Key Capabilities
+## Phase 0 Plain-Language Summary
 
-| Capability | Technical Implementation | Impact |
-|---|---|---|
-| **India-First Sourcing** | 26-portal cascade in CSV order — 9 Main, then 17 Fallback, then an uncapped LinkedIn deep-widen safety net | Prioritizes fresh India-based AI openings with direct apply links |
-| **India-Only Filtering** | Strict location guardrail accepting only Indian locations or India-tagged titles; all work modes (onsite, hybrid, remote) | Delivers only openings you can actually join from India |
-| **AI/ML-Focused Filtering** | Internship-only title gate, AI-family guardrail (AI Automation / AI Engineer / GenAI / AI Generalist / AI Consultant), whole-word tech keyword gate, semantic pre-filter | Only India-based AI internships reach scoring; full-time roles and non-AI roles are dropped before LLM scoring |
-| **Role-Type Classification** | Heuristic classifier labelling internship, full-time, contract and part-time roles, plus remote/hybrid/onsite work mode | Cards and filters show the real role type and work mode |
-| **Groq LLM Match Engine** | High-throughput inference via `openai/gpt-oss-120b` with automatic model fallback cascade | Provides 0–100 fit scoring — only when a real job description is available; short listings are delivered honestly as "unscored, apply link only" |
-| **Immediate Early-Stop Pipeline** | Traverses priority sources sequentially and halts execution once target quota (25 matches) is met | Reduces API latency and token consumption |
-| **Automated Dispatch** | Dual-channel notification via Gmail OAuth 2.0 (CSV attachment) and Twilio WhatsApp API | Delivers decision-ready intelligence directly to inbox and mobile device |
-| **Dual Daily Automation** | Automated serverless execution at **9:00 AM** and **9:00 PM IST** via GitHub Actions | Zero-maintenance, scheduled daily execution |
-| **Glacial Precision CRM UI** | React 18 + Vite dashboard with live SSE streaming terminal, filters, and resume uploader | Centralized interface for application status tracking and manual pipeline execution |
-| **Enterprise Security** | HMAC-SHA256 authenticated sessions with constant-time password verification | Protects API routes and dashboard controls against unauthorized access |
+Before building multi-user accounts and new job sources in Phases 1–7, Phase 0 prepares the foundation so the app does not hit free-tier memory, database-connection, or token limits:
 
+1. **Cleaner, safer database connections (`db/database.py`, `db/models.py`)**: Upgraded to SQLAlchemy 2.0 `DeclarativeBase`, added a small web connection pool (`pool_size=3, max_overflow=2`) so Render won't exhaust Supabase free connections, disabled prepared statements on Supabase's `:6543` transaction pooler, removed IPv6 fallback loops, and made importing `db.database` safe offline (`TESTING=1`) without opening network sockets at import time.
+2. **Split Python dependencies (`requirements-web.txt`, `requirements-worker.txt`, `requirements-dev.txt`)**: Separated the slim web API runtime (for Render's 512 MB RAM limit) from the GitHub Actions worker runtime and local test tools, and guarded `APScheduler` / `Twilio` / missing `GROQ_API_KEY` so the web server and tests boot cleanly without unused legacy secrets.
+3. **Database migration tracking (`alembic/`)**: Added Alembic with baseline revision `0001_baseline_v2` matching the existing `jobs` and `pipeline_runs` tables, and restricted `Base.metadata.create_all()` to SQLite only so PostgreSQL is always managed safely through migrations.
+4. **Decoupled config & `USE_PGVECTOR` flag (`config/settings.py`, `.env.example`)**: Made legacy v2 keys optional, added the v3 multi-user config fields (`SUPABASE_*`, `KEY_ENCRYPTION_SECRET`, `GROQ_DAILY_TOKEN_LIMIT`, `USE_PGVECTOR`, etc.), and grouped `.env.example` clearly.
+5. **50-user load & cost simulator (`scripts/load_test.py`)**: Built a deterministic benchmark verifying that 50 users fit inside Groq's 200K tokens/day limit (dynamic quota `K=3` reviews/user/day with a 20% reserve), Supabase's 500 MB storage cap (~250 MB projected at 30 days), and 5 GB/month egress.
+
+---
+
+## Phase 1 Plain-Language Summary
+
+Phase 1 transforms the backend from a single-user app into a secure multi-user foundation:
+
+1. **16-table multi-user database & migrations (`db/models.py`, `alembic/versions/0002_multi_user_schema.py`)**: Replaced the 2 single-user tables with 16 multi-user tables (`users`, `invite_codes`, `user_profiles`, `user_preferences`, `sources`, `companies`, `jobs`, `job_facts`, `user_job_matches`, `llm_usage`, `user_api_keys`, `pipeline_runs`, `pipeline_events`, `notifications`, `audit_log`, `company_suggestions`) and seeded the initial `sources` registry.
+2. **Row-Level Security (`alembic/versions/0003_supabase_rls_policies.py`, `tests/fixtures/postgres_supabase_shim.sql`)**: Enabled Supabase RLS across all 16 tables on PostgreSQL so each user can only read/write their own data, `user_api_keys` cannot be read via PostgREST, and admin/system tables are restricted to the server role.
+3. **Supabase Google OAuth JWT auth & RBAC (`auth/supabase_jwt.py`, `auth/dependencies.py`)**: Replaced custom HMAC login and `?token=` URL auth with standard `Authorization: Bearer <jwt>` verification, auto-provisioning new users as `pending`, promoting admins only when `email_verified=True` and allowlisted in `ADMIN_EMAILS`, and checking DB roles on every admin call.
+4. **Atomic invite gate (`routers/auth_invites.py`, `tools/auth_guard.py`)**: Added `GET /api/me` and rate-limited `POST /api/invites/redeem` with atomic SQL `UPDATE ... RETURNING` so concurrent redemptions cannot exceed `max_uses`.
+5. **Encryption & secret redaction (`tools/crypto.py`, `tools/log_filter.py`)**: Added Fernet encryption for BYO API keys and a logging filter that scrubs Groq keys, Bearer tokens, JWTs, and Fernet tokens from logs.
+6. **Clean v3 web shell & v2→v3 migration (`main.py`, `routers/health.py`, `render.yaml`, `scripts/export_v2_backup.py`, `scripts/migrate_v2_to_v3.py`)**: Removed `APScheduler`, HMAC login, and local resume persistence; added `/api/health` + `/health`, `PUT/PATCH/DELETE` CORS, SPA catch-all routing, and v2-to-v3 backup/migration scripts.
+
+### Phase 1 Manual Setup (Supabase Auth, RLS & Alembic)
+1. In **Supabase Auth**, enable Google OAuth and add your `APP_BASE_URL` redirect URLs.
+2. Copy `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_JWT_SECRET`, and `SUPABASE_SERVICE_ROLE_KEY` into Render/local `.env`.
+3. Generate `KEY_ENCRYPTION_SECRET` with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+4. On an existing v2 Postgres DB, run `python scripts/export_v2_backup.py`, `alembic stamp 0001_baseline_v2`, `alembic upgrade head`, sign in once as User 1, and run `python scripts/migrate_v2_to_v3.py --user-email <your-email>`.
+
+---
+
+## Phase 2 Plain-Language Summary
+
+Phase 2 replaces the legacy single-user pipeline (`tools/pipeline_core.py`, `run_scheduler.py`) with a decoupled, multi-user 5-stage worker pipeline:
+
+1. **Hardened, domain-agnostic resume parser (`tools/resume_parser.py`)**: Enforces `<=5 MB`, `%PDF-` header, `<=10` pages, and a 10s parse timeout; strips PII (emails, phones, URLs, addresses) before any LLM call; computes SHA-256 `resume_hash`; and builds a compact `~350`-token `profile_digest` across engineering, AI/data, design, product, marketing, and finance.
+2. **Modular `SourceAdapter` contract & fair query planner (`sources/base.py`, `sources/registry.py`, `pipeline/query_planner.py`)**: Aggregates active users' preferences with round-robin fairness, skips `down`/disabled sources, and rotates through up to 600 verified companies (watchlisted first).
+3. **5-stage pipeline (`pipeline/`)**:
+   - **Stage 1 (`ingest.py`)**: Concurrent fetches, filter-before-store, <=6,000-char description trimming, and deduplicated `jobs` upserts preferring direct ATS apply links.
+   - **Stage 2 (`enrich.py`, `job_extractor.py`, `tools/semantic_matcher.py`)**: Extracts rules-first `job_facts` and 384-dim embeddings (`fastembed` in worker) only for un-enriched jobs/profiles.
+   - **Stage 3 (`match.py`, `quick_matcher.py`)**: Per-user hard filters and deterministic 0-token `quick_score` upserting top 40 matches per user.
+   - **Stage 4 (`review.py`, `config/prompts.py`, `tools/jd_matcher.py`)**: Cache-friendly 100-point domain-agnostic rubric with `<45` level-mismatch cap, BYO key support, and `llm_usage` tracking.
+   - **Stage 5 (`notify.py`, `retention.py`)**: Idempotent digest notification records (`user_id:run_id:email_digest`), 20m/35m wall-clock budget, and 30d/14d/7d retention cleanup.
+4. **CLI & GitHub Actions (`run_pipeline.py`, `.github/workflows/cron_pipeline.yml`)**: Stage-based CLI + 3-job workflow (`prepare-run` → matrix `ingest` → `match-and-notify` with `fastembed` cache).
+
+---
+
+## Phase 3 Plain-Language Summary
+
+Phase 3 delivers the complete multi-user backend APIs and the Glacial Precision React frontend:
+
+1. **User-Scoped Backend Routers (`routers/` & `main.py`)**: Mounted 6 new routers (`profile`, `preferences`, `sources_companies`, `matches`, `notifications`, `account`) alongside `health` and `auth_invites` before the SPA catch-all. All user endpoints enforce `require_active_user` and strict `current_user.id` row isolation, returning `404` on cross-user access.
+2. **Hardened Resume Upload Endpoint (`POST /api/profile/resume`)**: Streams uploads to a temporary file deleted unconditionally in `finally:`, validates `%PDF-` / `<= 5 MB` / `<= 10 pages` / `10s` timeout, strips contact PII, optionally refines structure via a single `httpx` Groq REST call respecting the 20% daily token reserve, and falls back cleanly to rule-based extraction.
+3. **Sign-In Gate & 8-Step Onboarding Wizard (`LoginPage.tsx`, `OnboardingWizard.tsx`)**: Google OAuth via Supabase + invite code redemption gate, followed by a resumable, skippable 8-step wizard (`Welcome & Privacy`, `Upload Resume`, `Profile Review`, `Job Interests`, `Work Mode & Locations`, `Sources & Watchlist`, `Match Filters`, `Review & Activate`).
+4. **Glacial Precision Cold-Light Shell (`Layout.tsx`, `NotificationDrawer.tsx`, `PrivacyPage.tsx`)**: Responsive 220px desktop sidebar, 68px tablet rail, `<=640px` mobile drawer + bottom bar, live IST next-run countdown, slide-over notifications drawer, and plain-language `/privacy` notice.
+5. **Matches Inbox, Detail Drawer & Kanban Tracker (`MatchesInboxPage.tsx`, `MatchDetailDrawer.tsx`, `TrackerPage.tsx`)**: Score-sorted inbox with filters, Quick vs. AI score badges, digest click-tracking (`?ref=digest&nid=<id>`), and a 6-column Kanban tracker (`Saved`, `Applied`, `Interviewing`, `Offer`, `Rejected`, `Archived`) supporting drag-and-drop (`@dnd-kit/core`) and an accessible status dropdown.
+6. **Settings Pages & Clean Router (`PreferencesPage.tsx`, `ProfilePage.tsx`, `AccountPage.tsx`, `PlaceholderPage.tsx`, `App.tsx`)**: Full preference editing with `"What does this do?"` tooltips, profile editing and PDF re-upload with explicit overwrite and zero-PDF-retention disclosures, agent pause/resume, JSON data export (`never` exporting private API keys), permanent account deletion modal, clean Phase 4–6 placeholders (`/sources`, `/usage`, `/admin/*`), and a `<150`-line `App.tsx` with all legacy monolith code and personal PII retired.
 
 ---
 
 ## System Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    SCHEDULED EXECUTION / MANUAL TRIGGER                     │
-│               GitHub Actions (9:00 AM & 9:00 PM IST) OR Web UI              │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                       1. RESUME INTELLIGENCE ENGINE                         │
-│   • Multi-engine PDF parser (PyMuPDF / pdfplumber / pypdf)                  │
-│   • Extracts tech stack, projects, education, and domain competencies       │
-│   • Computes 10 specialized AI search queries                               │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                   2. PRIORITY-ORDERED SCRAPER CASCADE                       │
-│   • Pass 1 "Main": YC, Startup Jobs, Web Search, Wellfound, Cutshort,       │
-│     LinkedIn, Instahyre, Hirist, Naukri → Pass 2 "Fallback": 17 more portals│
-│   • Pass 3: LinkedIn deep-widen safety net (uncapped, last resort)          │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│             3. PRODUCT GATES: INTERNSHIPS ONLY · AI FAMILY ONLY             │
-│   • Internship-only title gate + AI-family guardrail (AI Automation /       │
-│     AI Engineer / GenAI / AI Generalist / AI Consultant)                    │
-│   • India location guardrail + seniority regex + cross-run dedup            │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                      4. GROQ LLM EVALUATION ENGINE                          │
-│   • Multi-model cascade: openai/gpt-oss-120b -> gpt-oss-20b -> qwen3.6-27b  │
-│   • 4-dimension scoring rubric (Tech Stack, Domain, Seniority, Projects)    │
-│   • 🛑 EARLY STOP: Halts immediately upon finding 25 qualified openings     │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                     5. PERSISTENCE & DISPATCH LAYER                         │
-│   • Writes records to PostgreSQL (Production) / SQLite (Local)              │
-│   • Generates timestamped CSV spreadsheet report                            │
-│   • Dispatches email with CSV attachment via Gmail OAuth 2.0 API            │
-│   • Sends formatted summary alert via Twilio WhatsApp API                   │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                 6. INTERACTIVE WEB DASHBOARD (FASTAPI + REACT)              │
-│   • Glacial Precision Design System (Hanken Grotesk, Steel Blue, Ice)       │
-│   • Real-time SSE streaming console, application tracking, status updates   │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+- **Render Free Web Service (`main.py`, `requirements-web.txt`)**: Thin FastAPI 3.0 API serving the 8 modular routers and compiled React SPA (`<512 MB` RAM).
+- **Supabase Free (PostgreSQL + Auth)**: System of record with Row-Level Security (RLS) across 16 tables, optional `pgvector`, and Google OAuth JWT issuance.
+- **GitHub Actions Worker (`run_pipeline.py`, `.github/workflows/cron_pipeline.yml`)**: Scheduled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`) running twice daily (`03:30` & `15:30` UTC / `9:00 AM` & `9:00 PM` IST).
 
 ---
 
@@ -103,14 +100,12 @@ The platform continuously monitors top startup job ecosystems, extracts candidat
 
 | Layer | Technologies |
 |---|---|
-| **Backend Core** | Python 3.11, FastAPI, Uvicorn, Pydantic v2, Pydantic Settings |
-| **AI Inference** | Groq API (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`), LangChain, LangSmith Tracing |
-| **Database & ORM** | PostgreSQL (Render Cloud), SQLite (Local Fallback), SQLAlchemy 2.0 |
-| **Frontend UI** | React 18, TypeScript, Vite 8, Vanilla CSS Design System, Lucide / Material Symbols |
-| **Document Processing** | PyMuPDF (`fitz`), PyPDF2 |
-| **Scraping & Ingestion** | Requests, BeautifulSoup4, Public APIs & feeds for 26 portals (YC, Startup Jobs, Web Search, Wellfound, Cutshort, LinkedIn, Instahyre, Hirist, Naukri + 17 fallback sources) |
-| **Notification Services** | Google Gmail API (OAuth 2.0 MIME), Twilio Messaging API (WhatsApp), SendGrid API |
-| **Scheduling & CI/CD** | GitHub Actions Cron, APScheduler (`AsyncIOScheduler`), Render Web Services |
+| **Backend Core** | Python 3.11 / 3.13, FastAPI 3.0, Uvicorn, Pydantic v2, Pydantic Settings |
+| **Database & Migrations** | PostgreSQL (`pgvector`, Supabase Pooler `:6543` / `:5432`), SQLite (local/tests), SQLAlchemy 2.0, Alembic, `psycopg` v3 |
+| **AI Inference** | Groq API (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.6-27b`), `httpx` REST (web resume structuring), LangChain Groq + `fastembed` (worker) |
+| **Frontend UI** | React 19, TypeScript (`verbatimModuleSyntax`, `erasableSyntaxOnly`), React Router, `@dnd-kit/core`, Tailwind CSS v4, Vite 8, `lucide-react`, Glacial Precision Design System (`Hanken Grotesk`) |
+| **Document & Scraping** | PyMuPDF (`fitz`), BeautifulSoup4, `lxml`, `httpx`, `requests` |
+| **CI/CD & Testing** | GitHub Actions (`tests.yml`, `cron_pipeline.yml`), Render (`render.yaml`), `pytest`, `vitest`, `@testing-library/react`, `oxlint`, `@playwright/test` |
 
 ---
 
@@ -118,99 +113,73 @@ The platform continuously monitors top startup job ecosystems, extracts candidat
 
 ```
 Autonomous-Internship-Agent/
-├── .github/
-│   └── workflows/
-│       └── cron_pipeline.yml       # GitHub Actions dual daily cron configuration
+├── .github/workflows/
+│   ├── cron_pipeline.yml               # Scheduled 9 AM / 9 PM IST worker pipeline
+│   └── tests.yml                       # Offline pytest CI suite
+├── alembic/
+│   ├── versions/
+│   │   ├── 0001_baseline_v2.py         # Baseline v2 schema
+│   │   ├── 0002_multi_user_schema.py   # 16-table v3 multi-user schema + sources seed
+│   │   └── 0003_supabase_rls_policies.py # Supabase Row-Level Security policies
+│   ├── env.py                          # Alembic env wired to config.settings & db.database
+│   └── script.py.mako
+├── alembic.ini
+├── auth/
+│   ├── dependencies.py                 # require_active_user, require_admin, get_current_user
+│   └── supabase_jwt.py                 # Bearer JWT verification & user auto-provisioning
 ├── config/
-│   ├── __init__.py
-│   ├── prompts.py                  # AI 4-dimension scoring rubrics and schemas
-│   └── settings.py                 # Pydantic BaseSettings environment manager
+│   ├── prompts.py                      # Domain-agnostic LLM scoring prompts
+│   └── settings.py                     # Pydantic v2 BaseSettings
 ├── db/
-│   ├── __init__.py
-│   ├── database.py                 # SQLAlchemy connection pooling and multi-dialect manager
-│   └── models.py                   # ORM models (Job, PipelineRun, ApplicationStatus)
+│   ├── database.py                     # Lazy/test-safe engine, pooling, :6543 support
+│   └── models.py                       # SQLAlchemy 2.0 DeclarativeBase ORM models (16 tables)
 ├── frontend/
-│   ├── public/                     # Static icons, SVG assets, favicon
 │   ├── src/
-│   │   ├── assets/                 # Brand illustrations
-│   │   ├── App.css                 # Glacial Precision Design System stylesheet
-│   │   ├── App.tsx                 # Core Dashboard application (React 18 + TypeScript)
-│   │   ├── index.css               # Global CSS tokens, resets, and typography
-│   │   └── main.tsx                # React DOM root entry point
-│   ├── index.html                  # HTML5 shell (Hanken Grotesk & Material Symbols)
-│   ├── package.json                # Frontend NPM scripts and dependencies
-│   ├── tsconfig.json               # TypeScript compiler configuration
-│   └── vite.config.ts              # Vite bundle configuration and proxy
-├── new design/
-│   ├── DESIGN.md                   # Glacial Precision UI/UX Design System Specification
-│   ├── code.html                   # High-fidelity reference HTML mockup
-│   └── screen.png                  # Visual design render snapshot
-├── tools/
-│   ├── __init__.py
-│   ├── csv_exporter.py             # CSV spreadsheet generator and file formatter
-│   ├── email_sender.py             # Multi-tier email delivery (Gmail SMTP & OAuth 2.0)
-│   ├── jd_fetcher.py               # Full job description text enricher
-│   ├── jd_matcher.py               # Groq LLM JD-Resume evaluation and multi-model fallback
-│   ├── job_api.py                  # 26-portal fetchers in CSV order (Main → Fallback → LinkedIn)
-│   ├── resume_parser.py            # PDF parsing and dynamic AI search query generator
-│   ├── semantic_matcher.py         # Embedding-based cosine similarity pre-filter
-│   └── whatsapp_handler.py         # Twilio WhatsApp notification handler
-├── .env.example                    # Sample environment template with documentation
-├── .gitignore                      # Git exclusion rules
-├── AGENT.md                        # Autonomous agent operational specification
-├── DEPLOYMENT.md                   # Cloud deployment manual (Render + GitHub Actions)
-├── DOCUMENTATION.md                # Comprehensive technical reference manual
-├── main.py                         # FastAPI web server, authentication, and SSE streamer
-├── requirements.txt                # Python backend dependencies
-├── run_pipeline.py                 # Standalone autonomous CLI pipeline runner
-└── run_scheduler.py                # Standalone local scheduler daemon
+│   │   ├── __tests__/                  # Vitest suites: ShellAndAuth, LoginAndOnboarding, MatchesAndTracker, SettingsAndApp
+│   │   ├── components/                 # Layout, ProtectedRoute, AdminRoute, NotificationDrawer, MatchDetailDrawer, SkeletonCard
+│   │   ├── context/                    # AuthContext & authContextValue
+│   │   ├── hooks/                      # useAuth
+│   │   ├── lib/                        # supabase.ts, api.ts, schedule.ts
+│   │   ├── pages/
+│   │   │   ├── onboarding/             # OnboardingWizard + Step1..Step8 + TagInput + wizardConstants
+│   │   │   ├── AccountPage.tsx
+│   │   │   ├── LoginPage.tsx
+│   │   │   ├── MatchesInboxPage.tsx
+│   │   │   ├── PlaceholderPage.tsx
+│   │   │   ├── PreferencesPage.tsx
+│   │   │   ├── PrivacyPage.tsx
+│   │   │   ├── ProfilePage.tsx
+│   │   │   └── TrackerPage.tsx
+│   │   ├── test/setup.ts
+│   │   ├── types/api.ts
+│   │   ├── App.css
+│   │   ├── App.tsx                     # Clean <150-line React Router route table
+│   │   ├── index.css
+│   │   └── main.tsx
+│   ├── .oxlintrc.json
+│   ├── package.json
+│   ├── tsconfig.app.json
+│   └── vite.config.ts                  # Dev proxy (/api -> 127.0.0.1:8000) + Vitest jsdom config
+├── pipeline/                           # 5-stage worker pipeline (ingest, enrich, match, review, notify, retention)
+├── routers/                            # 8 FastAPI routers (health, auth_invites, profile, preferences, sources_companies, matches, notifications, account)
+├── scripts/
+│   ├── export_v2_backup.py             # Pre-migration v2 backup export
+│   ├── load_test.py                    # 50-user capacity & cost benchmark harness
+│   └── migrate_v2_to_v3.py             # Idempotent v2-to-v3 data migration
+├── sources/                            # SourceAdapter contract & registry
+├── tests/                              # Offline pytest unit, security, isolation & router tests
+├── tools/                              # Resume parser, crypto, log filter, matchers, email/scraper helpers
+├── .env.example                        # Grouped v3 environment template
+├── Multi_User_Upgrade_Plan.md          # Full v3 architecture & roadmap
+├── README.md
+├── main.py                             # FastAPI entrypoint mounting all 8 routers + SPA
+├── render.yaml                         # Render build/start configuration
+├── run_pipeline.py                     # Stage-based worker CLI
+├── requirements.txt                    # Points to requirements-web.txt
+├── requirements-web.txt                # Thin Render web runtime dependencies
+├── requirements-worker.txt             # Worker dependencies (-r web + LLM/scraping/ML)
+└── requirements-dev.txt                # Full dev & test dependencies (-r worker + pytest)
 ```
-
----
-
-## Scoring Rubric & Evaluation Logic
-
-Each discovered listing is evaluated against the candidate's parsed resume across four weighted dimensions:
-
-| Dimension | Weight | Criteria | Scoring Logic |
-|---|---|---|---|
-| **Technical Stack Alignment** | 35% | Direct overlap in languages, frameworks, and AI toolkits | Evaluates Python, PyTorch, LangChain, Transformers, LLM APIs, and backend tooling |
-| **Domain & Problem Alignment** | 30% | Relevance to core AI/ML domains | Evaluates focus in GenAI, Agentic AI, NLP, Computer Vision, RAG, and Automation |
-| **Seniority & Internship Fit** | 20% | Fit for student / trainee / intern level | **Student/Intern/Trainee = 18–20 pts**; Entry-Level (0–2 YOE) = 10–14 pts; Senior/Lead (5+ YOE) = 0 pts (capped < 45) |
-| **Demonstrated Project Evidence** | 15% | Practical implementation proof | Evaluates candidate projects, GitHub repositories, and production deployments |
-
-- **Overall Score Range**: 0 to 100.
-- **Qualification Threshold**: Listings with a composite score ≥ 70 are classified as qualified matches and saved to the database.
-
----
-
-## Dashboard & User Interface
-
-The web interface is built on the **Glacial Precision** design system, combining minimal cognitive load with high-density data management.
-
-### Key Views & Components
-
-1. **Fixed Navigation Sidebar (220px)**:
-   - Dedicated access to **Dashboard**, **Jobs**, **Pipeline**, **Resume**, and **Settings**.
-   - Persistent Agent Status widget displaying real-time monitoring pulse.
-2. **Top System Header (64px)**:
-   - System title and active sourcing pipeline indicator.
-   - Shortcut trigger for updating the candidate resume.
-   - User profile badge with session management.
-3. **KPI Metrics Grid**:
-   - Real-time counters for **Scraped Jobs**, **Qualified Openings**, **Applied Submissions**, and **Pipeline Executions**.
-4. **Interactive Filter Toolbar**:
-   - Live debounced search by role or company name.
-   - Platform filtering (grouped dropdown: Main, Fallback, Direct ATS, Discovery — all 26 portals).
-   - Match score threshold slider.
-   - Status pill toggles (`ALL`, `SAVED`, `APPLIED`, `REJECTED`).
-   - Primary **Run Pipeline** button with live status feedback.
-5. **Two-Column Core Workstation**:
-   - **Left Column**: Live Streaming Agent Console with monospace output, colored status tags (`INFO`, `JOB FOUND`, `SUCCESS`, `ERROR`), and real-time SSE event streaming.
-   - **Right Column**: Responsive Job Cards Grid featuring Circular SVG Score Ring Gauges, extracted skill tags, match reasoning summaries, and application actions.
-6. **Modals & Drawers**:
-   - **Job Details Drawer**: Detailed view containing the full job description, AI fit evaluation, and direct application links.
-   - **Master Resume Modal**: Drag-and-drop PDF upload connected directly to `/upload-resume`.
 
 ---
 
@@ -218,29 +187,26 @@ The web interface is built on the **Glacial Precision** design system, combining
 
 ### Prerequisites
 
-- Python 3.10 or higher
-- Node.js 18 or higher with npm
-- Groq API Key (available at [console.groq.com](https://console.groq.com))
-- Gmail OAuth 2.0 credentials (`credentials.json` and `token.json`)
-- Twilio Account (for WhatsApp notifications — optional)
+- Python 3.11+ (tested on Python 3.13)
+- Node.js 18+ with `npm` (for developing and building `frontend/`)
 
-### 1. Clone & Set Up Python Environment
+### 1. Clone & Install Backend Dependencies
 
 ```bash
 git clone https://github.com/Manthanraut13/Autonomous-Internship-Agent.git
 cd Autonomous-Internship-Agent
 
-# Create and activate virtual environment
 python -m venv venv
-
-# Windows:
+# Windows (PowerShell):
 .\venv\Scripts\activate
-
 # Linux / macOS:
 source venv/bin/activate
 
-# Install dependencies
-pip install -r requirements.txt
+# For full local development & running tests:
+pip install -r requirements-dev.txt
+
+# (Or for web-only runtime: pip install -r requirements-web.txt)
+# (Or for worker-only runtime: pip install -r requirements-worker.txt)
 ```
 
 ### 2. Configure Environment Variables
@@ -248,86 +214,181 @@ pip install -r requirements.txt
 ```bash
 cp .env.example .env
 ```
-Edit `.env` and provide your credentials (see [Environment Configuration](#environment-configuration)).
 
-### 3. Build Frontend & Start Server
+For local frontend development with Supabase OAuth, set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `frontend/.env` (or root `.env` if exported), and keep server-only secrets (`SUPABASE_JWT_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `KEY_ENCRYPTION_SECRET`, `GROQ_API_KEY`) strictly on the backend.
+
+### 3. Run Database Migrations & Backend Server
 
 ```bash
-# Build production frontend assets
-cd frontend
-npm install
-npm run build
-cd ..
-
-# Start FastAPI server
+python -m alembic upgrade head
 uvicorn main:app --reload --port 8000
 ```
 
-Open [http://localhost:8000](http://localhost:8000) in your browser and sign in with your configured admin credentials.
+### 4. Frontend Setup & Local Dev Server
 
-### 4. Execute Pipeline from CLI
+In a second terminal:
 
 ```bash
-python run_pipeline.py --target 25 --threshold 70
+cd frontend
+npm install
+npm run dev
+```
+
+Vite serves the React frontend at `http://localhost:5173` and proxies all `/api/*` requests directly to `http://127.0.0.1:8000` (`frontend/vite.config.ts`).
+
+For a production build served directly by FastAPI on `:8000`:
+
+```bash
+cd frontend
+npm run build
+cd ..
+uvicorn main:app --port 8000
+```
+
+### 5. Execute Worker Pipeline CLI (Dry Run)
+
+```bash
+python run_pipeline.py --stage all --dry-run
+```
+
+---
+
+## Offline Verification Commands
+
+All unit, API, security, lint, typecheck, and build checks below run completely offline without external Supabase or Groq credentials.
+
+### Backend (`pytest`)
+
+Includes Phase 3 suites `tests/test_phase3_m1_routers.py`, `tests/test_api_user_flows.py`, and `tests/test_upload_security.py` alongside the Phase 0–2 backend tests:
+
+```powershell
+# PowerShell:
+$env:DATABASE_URL="sqlite:///:memory:"; $env:TESTING="1"; python -m pytest tests/ -q
+```
+
+```bash
+# Bash:
+DATABASE_URL=sqlite:///:memory: TESTING=1 python -m pytest tests/ -q
+```
+
+### Frontend (`oxlint`, TypeScript, Vitest, Vite Build)
+
+`frontend/package.json` defines `dev` (`vite`), `build` (`tsc -b && vite build`), `lint` (`oxlint`), `test` (`vitest run`), and `preview` (`vite preview`), covering `frontend/src/__tests__/` (`ShellAndAuth.test.tsx`, `LoginAndOnboarding.test.tsx`, `MatchesAndTracker.test.tsx`, `SettingsAndApp.test.tsx`). Run inside `frontend/` (after `npm install`):
+
+```bash
+npm run lint
+npx tsc -b --noEmit
+npm test
+npm run build
+```
+
+On Windows, if Vitest's default parallel `forks` pool hits worker timeouts, pass `--maxWorkers=1`:
+
+```powershell
+.\node_modules\.bin\vitest.cmd run --maxWorkers=1
+```
+
+> **Note:** Live **Supabase Google OAuth** sign-in flows and full **Playwright** end-to-end browser runs against live services are intentionally left as manual/later checks (see below).
+
+---
+
+## Database Migrations (Alembic)
+
+Alembic manages PostgreSQL schema changes (`0001_baseline_v2` → `0002_multi_user_schema` → `0003_supabase_rls_policies`):
+
+- **Fresh database (local SQLite or brand-new staging Supabase):**
+  ```bash
+  python -m alembic upgrade head
+  ```
+- **Existing v2 production Supabase database** (where `jobs` and `pipeline_runs` already exist):
+  ```bash
+  python -m alembic stamp 0001_baseline_v2
+  python -m alembic upgrade head
+  ```
+- **Verify no schema drift against `db.models.Base.metadata`:**
+  ```bash
+  python -m alembic check
+  ```
+
+---
+
+## Capacity & Cost Benchmark (`scripts/load_test.py`)
+
+Run the deterministic 50-user capacity simulation (no database writes in `--dry-run`):
+
+```bash
+python scripts/load_test.py --users 50 --dry-run
+python scripts/load_test.py --users 50 --dry-run --json
 ```
 
 ---
 
 ## Environment Configuration
 
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `GROQ_API_KEY` | Yes | — | Groq API Key for LLM scoring |
-| `GROQ_MODEL` | No | `openai/gpt-oss-120b` | Model name for resume-JD matching |
-| `GOOGLE_CSE_API_KEY` + `GOOGLE_CSE_CX` | No* | — | Google Programmable Search (Web Search portal; free 100 queries/day) |
-| `BRAVE_SEARCH_API_KEY` | No* | — | Brave Search API fallback (Web Search portal; free 2,000 queries/month) |
-| `DATABASE_URL` | No | SQLite fallback | PostgreSQL database connection URI |
-| `ADMIN_USERNAME` | Yes | `admin` | Username for dashboard login |
-| `ADMIN_PASSWORD` | Yes | — | Password for dashboard login |
-| `AUTH_SECRET_KEY` | Yes | — | 32-character key for signing HMAC session tokens |
-| `RECIPIENT_EMAIL` | Yes | — | Target email address for daily CSV reports |
-| `SENDER_EMAIL` | No | `noreply@internshipagent.com` | Verified sender email address |
-| `TWILIO_ACCOUNT_SID` | No | — | Twilio Account SID for WhatsApp alerts |
-| `TWILIO_AUTH_TOKEN` | No | — | Twilio Auth Token |
-| `TWILIO_PHONE_NUMBER` | No | `+14155238886` | Twilio WhatsApp Sandbox Number |
-| `USER_WHATSAPP_NUMBER` | No | — | Recipient WhatsApp number (E.164 format) |
-| `MATCH_SCORE_THRESHOLD` | No | `70` | Minimum score threshold for qualified jobs |
+See `.env.example` for the complete, grouped variable template:
 
-\* The Web Search portal needs **one** of the two key options; without either it honestly returns nothing (logged once per run).
+| Group | Key Variables | Notes |
+|---|---|---|
+| **Web & Auth** | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_JWT_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `KEY_ENCRYPTION_SECRET`, `GITHUB_DISPATCH_TOKEN`, `GITHUB_REPO`, `ADMIN_EMAILS`, `APP_BASE_URL`, `CORS_ALLOWED_ORIGINS` | Server-only secrets stay on Render; never put service role or encryption keys in `VITE_*` |
+| **Database** | `DATABASE_URL`, `DB_USE_NULLPOOL`, `USE_PGVECTOR` | `DATABASE_URL` defaults to `sqlite:///data/agent.db`; set `DB_USE_NULLPOOL=true` for short-lived workers |
+| **Worker & LLM** | `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_DAILY_TOKEN_LIMIT`, `TOKENS_PER_REVIEW_EST`, `MAX_DAILY_AI_REVIEWS_PER_USER`, `SHIFT_UNUSED_QUOTA_TO_EVENING` | `GROQ_API_KEY` is optional at import time; defaults: `200000` TPD, `900` tok/review, `20` max BYO/user quota |
+| **Email** | `EMAIL_API_KEY`, `EMAIL_FROM_ADDRESS` | Transactional digest & admin alert settings (Phase 5) |
+| **Sources** | `ADZUNA_APP_ID`, `ADZUNA_API_KEY`, `USER_AGENT_CONTACT` | Official aggregator keys & polite `User-Agent` contact (Phase 4) |
+| **Backups** | `BACKUP_REPO`, `BACKUP_REPO_TOKEN` | Nightly private backup target (Phase 6) |
+| **Testing & Frontend** | `TESTING`, `DEBUG`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Set `TESTING=1` in offline tests to skip import/startup network probes |
+
+---
+
+## Manual External Verification Checklist
+
+Because external vendor dashboards and live browser OAuth sessions require live credentials, verify these manually in staging/production:
+
+1. **Live Supabase Google OAuth & Invite Flow**:
+   - Sign in with Google via Supabase on `/login`, confirm `pending` status redirects to invite code redemption, redeem a valid invite code (`POST /api/invites/redeem`), and complete the 8-step onboarding wizard through `/matches`.
+2. **Playwright End-to-End Browser Run (Optional / Later Check)**:
+   - Run browser verification (`npx playwright test`) against a running `:8000` backend + `:5173` Vite server once staging env vars are configured.
+3. **Groq Quotas & Supabase Storage**:
+   - Monitor [console.groq.com/settings/limits](https://console.groq.com/settings/limits) and Supabase DB size / `pgvector` extension health (`USE_PGVECTOR=true`).
 
 ---
 
 ## Production Deployment
 
-The platform is designed to deploy seamlessly on free-tier infrastructure using **Render** and **GitHub Actions**.
-
-| Component | Provider | Configuration |
-|---|---|---|
-| **Web Service (API + UI)** | Render | Python 3 Web Service running `uvicorn main:app --host 0.0.0.0 --port $PORT` |
-| **Shared Database** | Render | Managed PostgreSQL database for cross-run persistence |
-| **Scheduled Worker** | GitHub Actions | Cron workflow running at `30 3 * * *` (9 AM IST) and `30 15 * * *` (9 PM IST) |
-| **Email Delivery** | Gmail API | OAuth 2.0 token-based dispatch with CSV report attachment |
-| **WhatsApp Alerts** | Twilio | REST API sandbox integration for summary notifications |
-
-For complete step-by-step instructions, see [DEPLOYMENT.md](DEPLOYMENT.md).
+- **Web Service (Render)**: Uses `render.yaml` (`buildCommand: "cd frontend && npm ci && npm run build && cd .. && pip install -r requirements-web.txt"`, `startCommand: "uvicorn main:app --host 0.0.0.0 --port $PORT"`, `healthCheckPath: /health`).
+- **Scheduled Worker (GitHub Actions)**: `.github/workflows/cron_pipeline.yml` installs `requirements-worker.txt` and runs at `30 3 * * *` and `30 15 * * *` UTC.
+- **CI Tests (GitHub Actions)**: `.github/workflows/tests.yml` installs `requirements-dev.txt` and runs `pytest` with `TESTING=1`.
 
 ---
 
-## API Reference
+## Phase 3 Backend API Reference
 
-All protected routes require a Bearer token in the `Authorization` header (`Bearer <token>`) or as a `?token=` query parameter for SSE endpoints.
+All 8 routers are mounted in `main.py` before the `/api/{full_path:path}` JSON 404 handler and SPA fallback. Every user endpoint requires a valid Supabase Bearer JWT (`Authorization: Bearer <jwt>`), active/paused status (`require_active_user`), and isolates data by `current_user.id`.
 
-| Route | Method | Access | Description |
-|---|---|---|---|
-| `/api/auth/login` | `POST` | Public | Authenticates credentials and returns a 7-day session token |
-| `/api/auth/me` | `GET` | Protected | Verifies session token validity and returns user identity |
-| `/api/dashboard/stats` | `GET` | Protected | Returns aggregate metrics (scraped, qualified, applied, averages) |
-| `/api/dashboard/jobs` | `GET` | Protected | Retrieves job listings with support for filtering, search, and sorting |
-| `/api/dashboard/jobs/{id}/action` | `POST` | Protected | Updates job application status (`mark_applied`, `reject`, `mark_saved`, `delete`) |
-| `/api/dashboard/settings` | `GET` | Protected | Returns active agent configuration and cron schedules |
-| `/api/pipeline/stream` | `GET` | Protected | Server-Sent Events stream providing real-time pipeline execution telemetry |
-| `/upload-resume` | `POST` | Protected | Uploads and processes a new candidate PDF resume |
-| `/api/upload-resume` | `POST` | Protected | API alias for candidate PDF resume upload |
+| Router | Method & Endpoint | Purpose |
+|---|---|---|
+| `routers/health.py` | `GET /api/health`, `GET /health` | Public liveness & DB connectivity check |
+| `routers/auth_invites.py` | `GET /api/me` | Return current user's profile/onboarding/role status |
+| `routers/auth_invites.py` | `POST /api/invites/redeem` | Rate-limited, atomic invite code redemption (`pending` → `active`) |
+| `routers/profile.py` | `PATCH /api/me/onboarding-step` | Persist onboarding wizard progress (`0..8`) |
+| `routers/profile.py` | `GET /api/profile` | Fetch user's structured profile (safe defaults if absent) |
+| `routers/profile.py` | `PUT /api/profile` | Update headline, skills, education, experience, and level; rebuild PII-free digest |
+| `routers/profile.py` | `POST /api/profile/resume` | Upload PDF (`<=5 MB`, `<=10 pages`), delete temp PDF immediately, strip PII, parse + optional 20%-reserve Groq structuring |
+| `routers/profile.py` | `POST /api/onboarding/complete` | Record privacy acceptance, ensure profile & preferences exist, set `onboarding_step=8` |
+| `routers/preferences.py` | `GET /api/preferences` | Fetch user's search, filter, source, watchlist, and digest preferences |
+| `routers/preferences.py` | `PUT /api/preferences` | Partially update user preferences (`model_fields_set`) with enum/range/source validation |
+| `routers/sources_companies.py` | `GET /api/sources` | List non-legacy job sources with health/yield stats and user enabled flags |
+| `routers/sources_companies.py` | `PUT /api/preferences/sources` | Update user's `enabled_sources` validated against active non-legacy sources |
+| `routers/sources_companies.py` | `GET /api/companies` | Search/filter tracked companies with user watchlist & muted flags |
+| `routers/sources_companies.py` | `PUT /api/watchlist` | Update `watchlist_company_ids` and `muted_company_ids` |
+| `routers/matches.py` | `GET /api/matches` | Paginated, filtered, score/date-sorted job matches + `unread_count` + `next_run_eta` |
+| `routers/matches.py` | `GET /api/matches/{id}` | Match detail + `job` + `job_facts`; marks `seen_at` and tracks `?ref=digest&nid=<id>` clicks |
+| `routers/matches.py` | `PATCH /api/matches/{id}/status` | Update match status (`new\|saved\|applied\|interviewing\|offer\|rejected\|archived`) |
+| `routers/notifications.py` | `GET /api/notifications` | List user's notifications newest-first with `unread_count` |
+| `routers/notifications.py` | `PATCH /api/notifications/{id}/read` | Mark a single notification as read |
+| `routers/notifications.py` | `POST /api/notifications/read-all` | Mark all unread notifications for the current user as read |
+| `routers/account.py` | `POST /api/account/pause` | Pause or resume automated scans (`paused` ↔ `active`) |
+| `routers/account.py` | `GET /api/account/export` | Downloadable JSON export (`internship-agent-export.json`, never exposing `encrypted_key`) |
+| `routers/account.py` | `DELETE /api/account` | Anonymize `LlmUsage`, cascade-delete user data, and delete Supabase Auth user |
 
 ---
 
@@ -338,5 +399,4 @@ Distributed under the **MIT License**. See `LICENSE` for details.
 ### Author
 **Manthan Raut**  
 - GitHub: [@Manthanraut13](https://github.com/Manthanraut13)  
-- Email: [manthanr141@gmail.com](mailto:manthanr141@gmail.com)  
 - LinkedIn: [linkedin.com/in/manthan-raut](https://linkedin.com/in/manthan-raut)

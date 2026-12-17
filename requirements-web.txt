@@ -1,0 +1,29 @@
+# Web service dependencies (Render free tier <512 MB RAM)
+# Excludes heavy ML/scraping/legacy packages (torch, fastembed, langchain-groq, twilio, APScheduler, PyPDF2, google-api-python-client).
+
+# Web server
+fastapi
+uvicorn[standard]
+sse-starlette
+python-multipart
+
+# Database & migrations
+SQLAlchemy>=2.0
+alembic
+psycopg[binary]>=3.1.8
+# pgvector column support (enabled after T0.2 confirmed Supabase pgvector & USE_PGVECTOR=true):
+pgvector>=0.3.0
+
+# Data validation & config
+pydantic>=2.0
+pydantic-settings
+python-dotenv
+
+# Auth & security
+PyJWT[crypto]
+cryptography
+
+# Lightweight PDF text extraction & HTTP client
+PyMuPDF
+httpx
+requests

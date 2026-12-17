@@ -17,14 +17,8 @@ jobs:
   pytest:
     runs-on: ubuntu-latest
     env:
-      # config/settings.py requires these at import; tests never call the
-      # real services (all external seams are monkeypatched).
-      GROQ_API_KEY: ci-dummy-key
-      TWILIO_ACCOUNT_SID: ci-dummy-sid
-      TWILIO_AUTH_TOKEN: ci-dummy-token
-      TWILIO_PHONE_NUMBER: "+15550000000"
-      USER_WHATSAPP_NUMBER: "+15550000001"
       DATABASE_URL: sqlite:///./ci_test.db
+      TESTING: "1"
     steps:
       - name: Checkout Code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -38,7 +32,7 @@ jobs:
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          pip install -r requirements-dev.txt
 
       - name: Run Tests
         run: python -m pytest tests/ -v

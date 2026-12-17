@@ -1,106 +1,50 @@
-"""
-Tests for the India location guardrail (tools/job_api.py).
+"""Tests for per-user location & remote_mode hard filtering in v3 `quick_matcher`."""
 
-Rules under test:
-  - A job passes only with real India evidence: an Indian place in the
-    location field, or (when location is empty/generic) an Indian place
-    in the TITLE.
-  - A missing / unknown location is NEVER treated as India.
-  - Platform names and synthetic descriptions are NOT evidence.
-
-Note: importing tools.job_api loads config/settings, so a .env (or real
-environment variables) with GROQ_API_KEY etc. must be present — same
-requirement as running the pipeline itself.
-"""
+from __future__ import annotations
 
 import os
 import sys
+import uuid
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tools.job_api import is_located_in_india, _india_place_from_text  # noqa: E402
+from db.models import Job, JobFact, UserPreference, UserProfile
+from pipeline.quick_matcher import passes_hard_filters
 
 
-def _job(**kwargs):
-    base = {"title": "AI Engineer Intern", "company": "Acme", "description": "", "source": "greenhouse"}
-    base.update(kwargs)
-    return base
+def _job(location="San Francisco, CA", remote_flag=False):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return Job(
+        id=uuid.uuid4(),
+        dedupe_key=str(uuid.uuid4()),
+        canonical_url="https://example.com/1",
+        title="Software Intern",
+        company="Acme",
+        location=location,
+        remote_flag=remote_flag,
+        job_type="internship",
+        first_seen_at=now,
+        last_seen_at=now,
+        source_key="remotive",
+    )
 
 
-# ── Location field carries real India evidence ──────────────────────────────
-
-def test_indian_city_in_location_passes():
-    assert is_located_in_india(_job(location="Bengaluru"))
-
-def test_india_country_in_location_passes():
-    assert is_located_in_india(_job(location="India"))
-
-def test_remote_in_india_passes():
-    assert is_located_in_india(_job(location="Remote, India"))
-
-def test_india_remote_parentheses_passes():
-    assert is_located_in_india(_job(location="India (Remote)"))
-
-def test_state_in_location_passes():
-    assert is_located_in_india(_job(location="Maharashtra, India"))
+def _pref(locations=None, remote_mode="any"):
+    return UserPreference(
+        user_id=uuid.uuid4(),
+        locations=locations or [],
+        remote_mode=remote_mode,
+        max_age_days=7,
+    )
 
 
-# ── Foreign locations are rejected ──────────────────────────────────────────
+def test_location_and_remote_filters_per_user():
+    fact = JobFact(seniority="intern", required_skills=[], domain="software")
+    prof = UserProfile(experience_level="intern", skills=[])
 
-def test_new_york_rejected():
-    assert not is_located_in_india(_job(location="New York, United States"))
-
-def test_san_francisco_rejected():
-    assert not is_located_in_india(_job(location="San Francisco Bay Area"))
-
-def test_london_rejected():
-    assert not is_located_in_india(_job(location="London, UK"))
-
-def test_ambiguous_remote_rejected():
-    assert not is_located_in_india(_job(location="Remote"))
-
-def test_empty_location_rejected():
-    assert not is_located_in_india(_job(location=""))
-
-
-# ── The old loopholes stay closed ───────────────────────────────────────────
-
-def test_internshala_source_no_longer_bypasses_guardrail():
-    # Previously: source == "internshala" returned True for any location.
-    assert not is_located_in_india(_job(location="", source="internshala"))
-    assert not is_located_in_india(_job(location="New York", source="internshala"))
-    # ...but a genuine Indian location from Internshala still passes:
-    assert is_located_in_india(_job(location="Delhi", source="internshala"))
-
-def test_synthetic_description_is_not_india_evidence():
-    # Several scrapers build descriptions like "... Listed on Internshala India."
-    # — description text must never smuggle a job past the guardrail.
-    j = _job(location="", description="AI Engineer position at X. Listed on Internshala India.")
-    assert not is_located_in_india(j)
-
-def test_generic_remote_with_india_in_title_passes():
-    # Title is real listing data, so it is valid evidence.
-    assert is_located_in_india(_job(location="Remote", title="AI Intern - Bangalore (Remote)"))
-
-def test_generic_remote_with_india_only_in_description_rejected():
-    j = _job(location="Remote", title="AI Engineer Intern",
-             description="This role is open to candidates located in India only.")
-    assert not is_located_in_india(j)
-
-
-# ── _india_place_from_text (used for HN titles, which have no location) ────
-
-def test_place_extractor_finds_country():
-    assert _india_place_from_text("Hiring ML Engineers, India").lower() == "india"
-
-def test_place_extractor_finds_city():
-    assert _india_place_from_text("AI Intern — Bangalore (YC W24)").lower() in ("bangalore", "bengaluru")
-
-def test_place_extractor_finds_state():
-    assert _india_place_from_text("Remote role for candidates in Karnataka").lower() == "karnataka"
-
-def test_place_extractor_returns_empty_when_nothing_found():
-    assert _india_place_from_text("Senior Engineer, San Francisco") == ""
-
-def test_place_extractor_handles_empty_input():
-    assert _india_place_from_text("") == ""
+    assert passes_hard_filters(_job("Bengaluru, India"), fact, _pref(["India"]), prof)
+    assert not passes_hard_filters(_job("New York, USA"), fact, _pref(["India"]), prof)
+    assert passes_hard_filters(_job("Remote", remote_flag=True), fact, _pref(["India"], remote_mode="any"), prof)
+    assert not passes_hard_filters(_job("Remote", remote_flag=True), fact, _pref(["India"], remote_mode="onsite"), prof)
+    assert not passes_hard_filters(_job("London, UK", remote_flag=False), fact, _pref([], remote_mode="remote"), prof)

@@ -63,8 +63,12 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ #
     # Groq                                                                 #
     # ------------------------------------------------------------------ #
-    groq_api_key: str
+    groq_api_key: Optional[str] = None
     groq_model: str = "openai/gpt-oss-120b"
+    groq_daily_token_limit: int = 200_000
+    tokens_per_review_est: int = 900
+    max_daily_ai_reviews_per_user: int = 20
+    shift_unused_quota_to_evening: bool = False
 
     # ------------------------------------------------------------------ #
     # Web Search source (Main portal #3) — provide ONE of these keys;    #
@@ -87,16 +91,18 @@ class Settings(BaseSettings):
     langchain_endpoint: str = "https://api.smith.langchain.com"
 
     # ------------------------------------------------------------------ #
-    # Twilio (WhatsApp)                                                    #
+    # Twilio (WhatsApp — deprecated in v3, optional for v2 transition)    #
     # ------------------------------------------------------------------ #
-    twilio_account_sid: str
-    twilio_auth_token: str
-    twilio_phone_number: str            # Twilio WhatsApp number (E.164)
-    user_whatsapp_number: str           # Recipient WhatsApp number (E.164)
+    twilio_account_sid: Optional[str] = None
+    twilio_auth_token: Optional[str] = None
+    twilio_phone_number: Optional[str] = None   # Twilio WhatsApp number (E.164)
+    user_whatsapp_number: Optional[str] = None  # Recipient WhatsApp number (E.164)
 
     # ------------------------------------------------------------------ #
-    # Email Delivery (SendGrid or Gmail / SMTP / OAuth2)                  #
+    # Email Delivery (Transactional v3 + Legacy Gmail / SMTP / SendGrid)   #
     # ------------------------------------------------------------------ #
+    email_api_key: Optional[str] = None
+    email_from_address: str = ""
     sendgrid_api_key: Optional[str] = None
     sender_email: str = ""               # set via env; no default (was placeholder)
     recipient_email: str = ""            # set via env; no default (was personal email)
@@ -110,7 +116,35 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ #
     # Database                                                             #
     # ------------------------------------------------------------------ #
-    database_url: str  # validated below by @field_validator
+    database_url: str = "sqlite:///data/agent.db"  # validated below by @field_validator
+    db_use_nullpool: bool = False
+    use_pgvector: bool = False  # Controlled by USE_PGVECTOR; stays False until T0.2 confirms Supabase pgvector
+
+    # ------------------------------------------------------------------ #
+    # Web, Supabase Auth & Multi-User Control Plane (§9.4)                 #
+    # ------------------------------------------------------------------ #
+    supabase_url: Optional[str] = None
+    supabase_anon_key: Optional[str] = None
+    supabase_jwt_secret: Optional[str] = None
+    supabase_service_role_key: Optional[str] = None
+    key_encryption_secret: Optional[str] = None
+    github_dispatch_token: Optional[str] = None
+    github_repo: Optional[str] = None
+    admin_emails: Union[List[str], str] = ""
+    app_base_url: str = "http://localhost:8000"
+
+    # ------------------------------------------------------------------ #
+    # Sources & Polite Fetching (v3)                                       #
+    # ------------------------------------------------------------------ #
+    adzuna_app_id: Optional[str] = None
+    adzuna_api_key: Optional[str] = None
+    user_agent_contact: str = ""
+
+    # ------------------------------------------------------------------ #
+    # Backups (v3)                                                         #
+    # ------------------------------------------------------------------ #
+    backup_repo: Optional[str] = None
+    backup_repo_token: Optional[str] = None
 
     # ------------------------------------------------------------------ #
     # Agent behaviour                                                      #
@@ -154,9 +188,10 @@ class Settings(BaseSettings):
     cors_allowed_origins: Union[List[str], str] = ""
 
     # ------------------------------------------------------------------ #
-    # Debug flag                                                           #
+    # Debug & Testing flags                                                #
     # ------------------------------------------------------------------ #
     debug: bool = False
+    testing: bool = False
 
 
     # ================================================================== #
@@ -165,7 +200,7 @@ class Settings(BaseSettings):
 
     @field_validator("database_url", mode="before")
     @classmethod
-    def validate_database_url(cls, value: str) -> str:
+    def validate_database_url(cls, value: Optional[str]) -> str:
         """
         Ensure DATABASE_URL targets a supported dialect and normalize postgres:// to postgresql://.
         """
@@ -350,6 +385,18 @@ class Settings(BaseSettings):
             return [s.strip() for s in value.split(",") if s.strip()]
         return []
 
+    @field_validator("admin_emails", mode="before")
+    @classmethod
+    def parse_admin_emails(cls, value) -> List[str]:
+        """Parse comma-separated or list admin emails into normalized lowercase addresses."""
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(s).strip().lower() for s in value if str(s).strip()]
+        if isinstance(value, str) and value.strip():
+            return [s.strip().lower() for s in value.split(",") if s.strip()]
+        return []
+
     # ================================================================== #
     # Model-level validator (runs after all fields are set)               #
     # ================================================================== #
@@ -365,17 +412,18 @@ class Settings(BaseSettings):
         """
         logger.info(
             "Settings loaded successfully:\n"
-            f"  groq_model             = {self.groq_model}\n"
-            f"  langchain_tracing_v2   = {self.langchain_tracing_v2}\n"
-            f"  langchain_project      = {self.langchain_project}\n"
-            f"  twilio_phone_number    = {self.twilio_phone_number}\n"
-            f"  sender_email           = {self.sender_email}\n"
-            f"  recipient_email        = {self.recipient_email}\n"
-            f"  match_score_threshold  = {self.match_score_threshold}\n"
-            f"  approval_timeout_hours = {self.approval_timeout_hours}\n"
-            f"  auto_reject_on_timeout = {self.auto_reject_on_timeout}\n"
-            f"  job_sources            = {self.job_sources}\n"
-            f"  debug                  = {self.debug}"
+            f"  groq_model                   = {self.groq_model}\n"
+            f"  groq_daily_token_limit       = {self.groq_daily_token_limit}\n"
+            f"  tokens_per_review_est        = {self.tokens_per_review_est}\n"
+            f"  max_daily_ai_reviews_per_user= {self.max_daily_ai_reviews_per_user}\n"
+            f"  use_pgvector                 = {self.use_pgvector}\n"
+            f"  db_use_nullpool              = {self.db_use_nullpool}\n"
+            f"  app_base_url                 = {self.app_base_url}\n"
+            f"  langchain_tracing_v2         = {self.langchain_tracing_v2}\n"
+            f"  langchain_project            = {self.langchain_project}\n"
+            f"  match_score_threshold        = {self.match_score_threshold}\n"
+            f"  testing                      = {self.testing}\n"
+            f"  debug                        = {self.debug}"
         )
         return self
 
@@ -392,12 +440,14 @@ class Settings(BaseSettings):
     def whatsapp_from(self) -> str:
         """
         Return the Twilio sender address in the format required by the
-        Twilio WhatsApp API: 'whatsapp:+1xxxxxxxxxx'
+        Twilio WhatsApp API: 'whatsapp:+1xxxxxxxxxx', or '' if unset.
 
         Returns:
-            str: Properly prefixed Twilio WhatsApp sender number.
+            str: Properly prefixed Twilio WhatsApp sender number, or empty string.
         """
-        number = self.twilio_phone_number
+        number = (self.twilio_phone_number or "").strip()
+        if not number:
+            return ""
         if not number.startswith("whatsapp:"):
             return f"whatsapp:{number}"
         return number
@@ -406,12 +456,14 @@ class Settings(BaseSettings):
     def whatsapp_to(self) -> str:
         """
         Return the recipient WhatsApp address in Twilio format:
-        'whatsapp:+91xxxxxxxxxx'
+        'whatsapp:+91xxxxxxxxxx', or '' if unset.
 
         Returns:
-            str: Properly prefixed recipient WhatsApp number.
+            str: Properly prefixed recipient WhatsApp number, or empty string.
         """
-        number = self.user_whatsapp_number
+        number = (self.user_whatsapp_number or "").strip()
+        if not number:
+            return ""
         if not number.startswith("whatsapp:"):
             return f"whatsapp:{number}"
         return number

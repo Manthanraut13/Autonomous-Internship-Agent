@@ -1,0 +1,12 @@
+# GitHub Actions worker dependencies (scraping, embeddings, LLM evaluation)
+-r requirements-web.txt
+
+# LLM & scraping
+langchain-groq
+beautifulsoup4
+lxml
+python-dateutil==2.9.0.post0
+
+# Lightweight local sentence embeddings (CPU ONNX)
+numpy
+fastembed
