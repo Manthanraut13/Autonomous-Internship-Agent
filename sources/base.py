@@ -41,12 +41,23 @@ class RawJob:
 
 
 @dataclass
+class CompanyFetchOutcome:
+    """Per-company outcome reported by ATS and JSON-LD adapters."""
+
+    company_id: uuid.UUID
+    success: bool
+    job_count: int = 0
+    error: Optional[str] = None
+
+
+@dataclass
 class FetchResult:
     """Result returned by a single SourceAdapter.fetch() invocation."""
 
     jobs: List[RawJob] = field(default_factory=list)
     fetched_count: int = 0
     error: Optional[str] = None
+    company_outcomes: List[CompanyFetchOutcome] = field(default_factory=list)
 
 
 class SourceAdapter(ABC):

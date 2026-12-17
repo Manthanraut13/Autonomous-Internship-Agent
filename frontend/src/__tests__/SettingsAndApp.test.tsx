@@ -487,14 +487,73 @@ describe('App.tsx routing and PlaceholderPage', () => {
     window.history.pushState({}, '', '/');
   });
 
-  it('renders PlaceholderPage for /sources and /usage', async () => {
+  it('renders SourcesPage for /sources and PlaceholderPage for /usage', async () => {
+    vi.spyOn(apiModule, 'getSources').mockResolvedValue({
+      sources: [
+        {
+          key: 'ats_greenhouse',
+          display_name: 'Greenhouse ATS',
+          kind: 'ats_api',
+          globally_enabled: true,
+          status: 'healthy',
+          avg_yield: 12,
+          last_success_at: null,
+          company_count: 18,
+        },
+      ],
+      enabled_sources: ['ats_greenhouse'],
+    });
+    vi.spyOn(apiModule, 'getCompanies').mockResolvedValue({
+      items: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          name: 'Acme Corp',
+          domain: 'acme.com',
+          careers_url: 'https://acme.com/careers',
+          ats_type: 'greenhouse',
+          status: 'verified',
+          tags: ['India'],
+          last_job_count: 4,
+        },
+      ],
+      total: 1,
+      watchlist_company_ids: [],
+      muted_company_ids: [],
+    });
+    const suggestSpy = vi.spyOn(apiModule, 'suggestCompany').mockResolvedValue({
+      id: 'sug-1',
+      status: 'approved',
+      company: {
+        id: '22222222-2222-4222-8222-222222222222',
+        name: 'Linear',
+        domain: 'linear.app',
+        careers_url: 'https://linear.app/careers',
+        ats_type: 'ashby',
+        status: 'verified',
+        tags: [],
+        last_job_count: 3,
+      },
+      reason: 'Verified via ashby (3 openings found).',
+    });
+
     window.history.pushState({}, '', '/sources');
     const first = render(<App />);
 
     expect(
       await screen.findByRole('heading', { name: 'Sources & Companies' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Planned for Phase 4 & Phase 5')).toBeInTheDocument();
+    expect(await screen.findByText('Greenhouse ATS')).toBeInTheDocument();
+    expect(screen.getByText('18 companies tracked')).toBeInTheDocument();
+    expect(screen.getByText('Acme Corp')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/company name or careers url/i), {
+      target: { value: 'https://linear.app/careers' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /suggest company/i }));
+    await waitFor(() => {
+      expect(suggestSpy).toHaveBeenCalledWith('https://linear.app/careers');
+    });
+    expect(await screen.findByText('Linear')).toBeInTheDocument();
     first.unmount();
 
     window.history.pushState({}, '', '/usage');

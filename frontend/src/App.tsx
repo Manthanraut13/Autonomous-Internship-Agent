@@ -11,6 +11,7 @@ import { PlaceholderPage } from './pages/PlaceholderPage';
 import { PreferencesPage } from './pages/PreferencesPage';
 import { PrivacyPage } from './pages/PrivacyPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { SourcesPage } from './pages/SourcesPage';
 import { TrackerPage } from './pages/TrackerPage';
 import './App.css';
 
@@ -34,16 +35,7 @@ export function App() {
               <Route path="/preferences" element={<PreferencesPage />} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/account" element={<AccountPage />} />
-              <Route
-                path="/sources"
-                element={
-                  <PlaceholderPage
-                    title="Sources & Companies"
-                    phase="Phase 4 & Phase 5"
-                    description="Browse verified company career pages, manage your company watchlist or muted list, and suggest new companies to track."
-                  />
-                }
-              />
+              <Route path="/sources" element={<SourcesPage />} />
               <Route
                 path="/usage"
                 element={

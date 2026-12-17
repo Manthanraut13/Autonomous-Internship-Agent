@@ -164,6 +164,17 @@ export interface WatchlistUpdateResponse {
   muted_company_ids: string[];
 }
 
+export interface CompanySuggestRequest {
+  name_or_url: string;
+}
+
+export interface CompanySuggestResponse {
+  id: string;
+  status: 'approved' | 'open' | 'duplicate' | 'rejected';
+  company: CompanyItem | null;
+  reason: string;
+}
+
 export interface MatchJobSummary {
   id?: string;
   title: string;

@@ -12,8 +12,8 @@ to evolve from a single-user v2 pipeline into a multi-user, company-first
 internship discovery and matching platform hosted on free-tier infrastructure
 (Render web API + SPA, Supabase Postgres + Auth, GitHub Actions workers).
 
-- **Current Phase (Phase 3 Complete — Onboarding & User Dashboard)**:
-  Phases 0–3 of `Multi_User_Upgrade_Plan.md` are implemented and verified:
+- **Current Phase (Phase 4 Complete — Company-First Sources & Health)**:
+  Phases 0–4 of `Multi_User_Upgrade_Plan.md` are implemented and verified:
   - **Phase 0**: Database pooling (`pool_size=3, max_overflow=2`, `:6543`
     pooler compatibility), SQLAlchemy 2.0 `DeclarativeBase`, Alembic baseline,
     split `requirements-*.txt`, `USE_PGVECTOR` flag, and `scripts/load_test.py`.
@@ -30,8 +30,14 @@ internship discovery and matching platform hosted on free-tier infrastructure
     `MatchesInboxPage.tsx` + `MatchDetailDrawer.tsx`, 6-column Kanban
     `TrackerPage.tsx`, and settings pages (`PreferencesPage.tsx`,
     `ProfilePage.tsx`, `AccountPage.tsx`).
-- **Next Phase**: Phase 4 (Company-first ATS & JSON-LD sources + health) and
-  Phase 5 (AI Review, quotas & notifications).
+  - **Phase 4**: Polite HTTP client (`sources/http_client.py`), all 10
+    `SourceAdapter` implementations (Greenhouse, Lever, Ashby, SmartRecruiters,
+    Recruitee, JSON-LD, Adzuna, Remotive, Himalayas, Curated Feeds), ATS
+    auto-detector (`sources/detector.py`), CSV seed importer
+    (`scripts/import_companies.py`), source/company circuit breakers
+    (`sources/health.py`), `POST /api/companies/suggest`, and `/sources`
+    (`SourcesPage.tsx`).
+- **Next Phase**: Phase 5 (AI Review, quotas & notifications).
 - Architecture and roadmap: `Multi_User_Upgrade_Plan.md`
 - Usage and setup: `README.md`
 - Pipeline detail: `DOCUMENTATION.md`

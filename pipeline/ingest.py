@@ -21,6 +21,7 @@ from db.models import Company, Job
 from pipeline.query_planner import build_ingest_plan
 from pipeline.run_manager import log_event
 from sources.base import FetchResult, RawJob
+from sources.health import record_company_outcome, record_source_outcome
 from sources.registry import get_adapter
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,7 @@ def run_ingest(
     dropped_total = 0
     inserted_total = 0
     errors: List[str] = []
+    tracked_company_ids = set()
 
     def _run_source(source_key: str, queries: List[str]) -> Tuple[str, FetchResult]:
         adapter = get_adapter(source_key)
@@ -151,9 +153,21 @@ def run_ingest(
         ]
         for fut in as_completed(futures):
             src_key, result = fut.result()
+            if not dry_run:
+                for outcome in result.company_outcomes:
+                    tracked_company_ids.add(outcome.company_id)
+                    record_company_outcome(
+                        db,
+                        outcome.company_id,
+                        success=outcome.success,
+                        job_count=outcome.job_count,
+                    )
+
             if result.error:
                 errors.append(f"{src_key}: {result.error}")
                 log_event(db, run_id, "ERROR", "ingest", result.error, platform=src_key)
+                if not dry_run:
+                    record_source_outcome(db, src_key, success=False, error=result.error)
                 continue
 
             src_fetched = len(result.jobs)
@@ -173,6 +187,9 @@ def run_ingest(
                     if created:
                         inserted_total += 1
 
+            if not dry_run:
+                record_source_outcome(db, src_key, success=True, fetched_count=src_kept)
+
             log_event(
                 db,
                 run_id,
@@ -185,6 +202,8 @@ def run_ingest(
     if not dry_run:
         now = _utcnow()
         for comp in plan.companies:
+            if comp["id"] in tracked_company_ids:
+                continue
             db.query(Company).filter(Company.id == comp["id"]).update(
                 {"last_checked_at": now}, synchronize_session=False
             )

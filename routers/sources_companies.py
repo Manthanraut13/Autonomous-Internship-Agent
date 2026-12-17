@@ -12,13 +12,14 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from auth.dependencies import require_active_user
 from db.database import get_db
-from db.models import Company, Source, User, UserPreference
+from db.models import Company, CompanySuggestion, Source, User, UserPreference
+from sources.detector import detect_company_ats, extract_domain
 
 router = APIRouter(prefix="/api", tags=["sources", "companies"])
 
@@ -94,6 +95,13 @@ class WatchlistUpdateRequest(BaseModel):
         if value is None:
             return None
         return _validate_uuid_list(value)
+
+
+class CompanySuggestRequest(BaseModel):
+    name_or_url: str = Field(..., min_length=2, max_length=500)
+
+
+DAILY_SUGGESTION_LIMIT = 5
 
 
 @router.get("/sources")
@@ -244,4 +252,117 @@ def update_watchlist(
     return {
         "watchlist_company_ids": list(pref.watchlist_company_ids or []),
         "muted_company_ids": list(pref.muted_company_ids or []),
+    }
+
+
+def _serialize_company(comp: Company) -> Dict[str, Any]:
+    return {
+        "id": str(comp.id),
+        "name": comp.name,
+        "domain": comp.domain,
+        "careers_url": comp.careers_url,
+        "ats_type": comp.ats_type,
+        "status": comp.status,
+        "tags": comp.tags if comp.tags is not None else [],
+        "last_job_count": int(comp.last_job_count or 0),
+    }
+
+
+@router.post("/companies/suggest")
+def suggest_company(
+    payload: CompanySuggestRequest,
+    user: User = Depends(require_active_user),
+    db: Session = Depends(get_db),
+):
+    """Suggest a company (max 5/day); auto-approves verified non-blocklisted ATS/JSON-LD."""
+    raw = payload.name_or_url.strip()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Company name or URL is required.")
+
+    now = _utcnow()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_count = (
+        db.query(CompanySuggestion)
+        .filter(
+            CompanySuggestion.user_id == user.id,
+            CompanySuggestion.created_at >= day_start,
+        )
+        .count()
+    )
+    if today_count >= DAILY_SUGGESTION_LIMIT:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily limit of {DAILY_SUGGESTION_LIMIT} company suggestions reached. Try again tomorrow.",
+        )
+
+    domain = extract_domain(raw) if raw.startswith(("http://", "https://")) else None
+    existing = None
+    if domain:
+        existing = db.query(Company).filter(Company.domain == domain).first()
+    if existing is None:
+        existing = db.query(Company).filter(Company.name.ilike(raw)).first()
+
+    if existing is not None:
+        suggestion = CompanySuggestion(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            name_or_url=raw,
+            status="duplicate",
+            detected_company_id=existing.id,
+        )
+        db.add(suggestion)
+        db.commit()
+        return {
+            "id": str(suggestion.id),
+            "status": "duplicate",
+            "company": _serialize_company(existing),
+            "reason": "This company is already in the registry.",
+        }
+
+    det = detect_company_ats(raw)
+    if det.status == "verified" and not det.is_blocklisted:
+        comp = Company(
+            id=uuid.uuid4(),
+            name=(det.name or raw)[:255],
+            domain=(det.domain[:255] if det.domain else None),
+            careers_url=(det.careers_url[:1000] if det.careers_url else None),
+            ats_type=det.ats_type,
+            ats_slug=det.ats_slug,
+            status="verified",
+            added_by="user",
+            tags=[],
+            last_job_count=det.job_count,
+        )
+        db.add(comp)
+        db.flush()
+        suggestion = CompanySuggestion(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            name_or_url=raw,
+            status="approved",
+            detected_company_id=comp.id,
+        )
+        db.add(suggestion)
+        db.commit()
+        return {
+            "id": str(suggestion.id),
+            "status": "approved",
+            "company": _serialize_company(comp),
+            "reason": f"Verified via {det.ats_type} ({det.job_count} openings found).",
+        }
+
+    suggestion = CompanySuggestion(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        name_or_url=raw,
+        status="open",
+        detected_company_id=None,
+    )
+    db.add(suggestion)
+    db.commit()
+    return {
+        "id": str(suggestion.id),
+        "status": "open",
+        "company": None,
+        "reason": det.reason or "Queued for admin review.",
     }

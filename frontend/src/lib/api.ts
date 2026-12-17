@@ -4,6 +4,7 @@ import type {
   AccountPauseResponse,
   CompaniesQueryParams,
   CompaniesResponse,
+  CompanySuggestResponse,
   InviteRedeemResponse,
   MatchDetail,
   MatchesQueryParams,
@@ -262,6 +263,13 @@ export async function updateWatchlist(
   });
 }
 
+export async function suggestCompany(nameOrUrl: string): Promise<CompanySuggestResponse> {
+  return await request<CompanySuggestResponse>('/api/companies/suggest', {
+    method: 'POST',
+    body: { name_or_url: nameOrUrl },
+  });
+}
+
 export async function getMatches(params?: MatchesQueryParams): Promise<MatchesResponse> {
   return await request<MatchesResponse>('/api/matches', {
     query: params ? { ...params } : undefined,
@@ -349,6 +357,7 @@ export const api = {
   updateEnabledSources,
   getCompanies,
   updateWatchlist,
+  suggestCompany,
   getMatches,
   getMatchDetail,
   updateMatchStatus,

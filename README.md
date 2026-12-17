@@ -2,8 +2,8 @@
 
 An autonomous internship sourcing, matching, and application-tracking platform built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, **Groq LLMs**, **Supabase Auth/Postgres**, and **React 19 + TypeScript + Vite**.
 
-> **Upgrade Status — v3 Multi-User Upgrade (Phase 3 Complete):**  
-> This repository is executing the multi-user upgrade specified in [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md). **Phases 0–3** are complete: 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract, the decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`), all 8 modular FastAPI routers, and the Glacial Precision React 19 onboarding wizard, matches inbox, Kanban tracker, and user settings UI.
+> **Upgrade Status — v3 Multi-User Upgrade (Phase 4 Complete):**  
+> This repository is executing the multi-user upgrade specified in [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md). **Phases 0–4** are complete: 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract with all 10 company-first ATS/JSON-LD/aggregator/feed adapters, ATS auto-detector, circuit-breaker health tracking, decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`), all 8 modular FastAPI routers, and the Glacial Precision React 19 UI (including `/sources`).
 
 ---
 
@@ -13,6 +13,7 @@ An autonomous internship sourcing, matching, and application-tracking platform b
 - [Phase 1 Plain-Language Summary](#phase-1-plain-language-summary)
 - [Phase 2 Plain-Language Summary](#phase-2-plain-language-summary)
 - [Phase 3 Plain-Language Summary](#phase-3-plain-language-summary)
+- [Phase 4 Plain-Language Summary](#phase-4-plain-language-summary)
 - [System Architecture](#system-architecture)
 - [Technical Stack](#technical-stack)
 - [Repository Structure](#repository-structure)
@@ -84,7 +85,19 @@ Phase 3 delivers the complete multi-user backend APIs and the Glacial Precision 
 3. **Sign-In Gate & 8-Step Onboarding Wizard (`LoginPage.tsx`, `OnboardingWizard.tsx`)**: Google OAuth via Supabase + invite code redemption gate, followed by a resumable, skippable 8-step wizard (`Welcome & Privacy`, `Upload Resume`, `Profile Review`, `Job Interests`, `Work Mode & Locations`, `Sources & Watchlist`, `Match Filters`, `Review & Activate`).
 4. **Glacial Precision Cold-Light Shell (`Layout.tsx`, `NotificationDrawer.tsx`, `PrivacyPage.tsx`)**: Responsive 220px desktop sidebar, 68px tablet rail, `<=640px` mobile drawer + bottom bar, live IST next-run countdown, slide-over notifications drawer, and plain-language `/privacy` notice.
 5. **Matches Inbox, Detail Drawer & Kanban Tracker (`MatchesInboxPage.tsx`, `MatchDetailDrawer.tsx`, `TrackerPage.tsx`)**: Score-sorted inbox with filters, Quick vs. AI score badges, digest click-tracking (`?ref=digest&nid=<id>`), and a 6-column Kanban tracker (`Saved`, `Applied`, `Interviewing`, `Offer`, `Rejected`, `Archived`) supporting drag-and-drop (`@dnd-kit/core`) and an accessible status dropdown.
-6. **Settings Pages & Clean Router (`PreferencesPage.tsx`, `ProfilePage.tsx`, `AccountPage.tsx`, `PlaceholderPage.tsx`, `App.tsx`)**: Full preference editing with `"What does this do?"` tooltips, profile editing and PDF re-upload with explicit overwrite and zero-PDF-retention disclosures, agent pause/resume, JSON data export (`never` exporting private API keys), permanent account deletion modal, clean Phase 4–6 placeholders (`/sources`, `/usage`, `/admin/*`), and a `<150`-line `App.tsx` with all legacy monolith code and personal PII retired.
+6. **Settings Pages & Clean Router (`PreferencesPage.tsx`, `ProfilePage.tsx`, `AccountPage.tsx`, `PlaceholderPage.tsx`, `App.tsx`)**: Full preference editing with `"What does this do?"` tooltips, profile editing and PDF re-upload with explicit overwrite and zero-PDF-retention disclosures, agent pause/resume, JSON data export (`never` exporting private API keys), permanent account deletion modal, clean Phase 5–6 placeholders (`/usage`, `/admin/*`), and a `<150`-line `App.tsx` with all legacy monolith code and personal PII retired.
+
+---
+
+## Phase 4 Plain-Language Summary
+
+Phase 4 replaces legacy board scraping with polite, company-first job sourcing, automated ATS detection, and health circuit breakers:
+
+1. **Polite HTTP Client (`sources/http_client.py`)**: Enforces a descriptive `User-Agent`, per-host rate limiting (`<= 1 req/sec`), `ETag`/`If-Modified-Since` conditional caching, `429`/`5xx`-only exponential backoff retries, and `robots.txt` compliance for HTML/JSON-LD career pages.
+2. **All 10 Source Adapters (`sources/ats_adapters.py`, `sources/jsonld_adapter.py`, `sources/aggregators.py`, `sources/curated_feeds.py`, `sources/registry.py`)**: Dedicated adapters for Greenhouse (HTML unescaping), Lever (epoch-ms timestamps), Ashby, SmartRecruiters (`totalFound: 0` handling + early-career detail fetch), Recruitee (DNS error isolation), Schema.org `JobPosting` JSON-LD career pages, Adzuna, Remotive, Himalayas, and RSS/Atom/Markdown curated feeds.
+3. **ATS Auto-Detector & CSV Importer (`sources/detector.py`, `scripts/import_companies.py`)**: Scans career pages for ATS embeds, probes the live ATS endpoint to reject false positives, falls back to JSON-LD `JobPosting`, blocks consumer job boards, and imports seed CSVs (`name, careers_url, region, industry`).
+4. **Source & Company Health Circuit Breakers (`sources/health.py`, `pipeline/ingest.py`)**: Marks a source `down` after 3 consecutive failures (with `probe_down_sources()` recovery), marks a company `broken` after 3 consecutive failures, and isolates per-adapter errors so one failing source never fails a run.
+5. **User Suggestions & Sources UI (`routers/sources_companies.py`, `frontend/src/pages/SourcesPage.tsx`)**: `POST /api/companies/suggest` (5/day limit, instant auto-approval for verified ATS/JSON-LD, duplicate detection, or admin queue) wired to the new `/sources` dashboard page with health badges, follow/mute controls, and `"Visit careers page"` fallback links.
 
 ---
 
