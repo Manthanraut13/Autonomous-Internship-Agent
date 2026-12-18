@@ -1,8 +1,9 @@
 """
 pipeline/notify.py
 ------------------
-Stage 5 (`NOTIFY`): creates idempotent in-app and digest notifications for
-un-notified matches respecting each user's `digest_mode` and wall-clock budget.
+Stage 5 (`NOTIFY`): creates idempotent in-app and email digest notifications
+for un-notified matches respecting each user's `digest_mode`, dispatches via
+`tools.digest_mailer`, and marks `notified_at`.
 """
 
 from __future__ import annotations
@@ -10,12 +11,13 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
-from db.models import Notification, User, UserJobMatch, UserPreference
+from db.models import Job, Notification, User, UserJobMatch, UserPreference
 from pipeline.run_manager import WallClockBudget, log_event
+from tools.digest_mailer import build_digest_content, send_digest_email
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +46,7 @@ def run_notify(
     dry_run: bool = False,
     utc_hour_override: Optional[int] = None,
 ) -> Dict[str, int]:
-    """Create idempotent digest notifications for active users with un-notified matches."""
+    """Create idempotent in-app + email digest notifications for active users."""
     now = _utcnow()
     utc_hour = now.hour if utc_hour_override is None else utc_hour_override
 
@@ -57,6 +59,8 @@ def run_notify(
 
     notified_users = 0
     notifications_created = 0
+    emails_sent = 0
+    emails_failed = 0
 
     for user, pref in active_users:
         if budget and budget.should_stop_hard():
@@ -66,53 +70,114 @@ def run_notify(
         if not _matches_digest_window(pref.digest_mode, utc_hour):
             continue
 
-        unnotified = (
-            db.query(UserJobMatch)
+        rows = (
+            db.query(UserJobMatch, Job)
+            .join(Job, Job.id == UserJobMatch.job_id)
             .filter(UserJobMatch.user_id == user.id, UserJobMatch.notified_at.is_(None))
-            .order_by(UserJobMatch.quick_score.desc())
+            .order_by(UserJobMatch.ai_score.desc().nullslast(), UserJobMatch.quick_score.desc())
             .all()
         )
-        if not unnotified:
+        if not rows:
             continue
 
-        idem_key = f"{user.id}:{run_id}:email_digest"
-        existing_notif = (
-            db.query(Notification)
-            .filter(Notification.idempotency_key == idem_key)
-            .first()
+        email_idem_key = f"{user.id}:{run_id}:email_digest"
+        in_app_idem_key = f"{user.id}:{run_id}:in_app_digest"
+
+        existing_email = (
+            db.query(Notification).filter(Notification.idempotency_key == email_idem_key).first()
         )
-        if existing_notif is not None:
+        existing_in_app = (
+            db.query(Notification).filter(Notification.idempotency_key == in_app_idem_key).first()
+        )
+        if existing_email is not None and existing_in_app is not None:
             continue
+
+        digest_items: List[Dict[str, Any]] = [
+            {
+                "match_id": str(match.id),
+                "title": job.title,
+                "company": job.company,
+                "location": job.location,
+                "quick_score": match.quick_score,
+                "ai_score": match.ai_score,
+            }
+            for match, job in rows[:20]
+        ]
+        payload = {
+            "match_count": len(rows),
+            "match_ids": [str(m.id) for m, _ in rows[:20]],
+            "top_matches": digest_items[:5],
+        }
 
         if not dry_run:
-            db.add(
-                Notification(
-                    id=uuid.uuid4(),
-                    user_id=user.id,
-                    run_id=run_id,
-                    type="digest",
-                    channel="email",
-                    payload={"match_count": len(unnotified), "match_ids": [str(m.id) for m in unnotified[:20]]},
-                    idempotency_key=idem_key,
-                    sent_at=now,
-                    status="pending_provider" if not dry_run else "dry_run",
+            if existing_in_app is None:
+                db.add(
+                    Notification(
+                        id=uuid.uuid4(),
+                        user_id=user.id,
+                        run_id=run_id,
+                        type="digest",
+                        channel="in_app",
+                        payload=payload,
+                        idempotency_key=in_app_idem_key,
+                        sent_at=now,
+                        status="sent",
+                    )
                 )
-            )
-            for m in unnotified:
-                m.notified_at = now
+                notifications_created += 1
+
+            if existing_email is None:
+                email_notif_id = uuid.uuid4()
+                subject, html_body, text_body = build_digest_content(
+                    user_name=user.name,
+                    matches=digest_items,
+                    notification_id=str(email_notif_id),
+                )
+                delivery_status, delivery_err = send_digest_email(
+                    to_email=user.email,
+                    subject=subject,
+                    html_body=html_body,
+                    text_body=text_body,
+                )
+                if delivery_status == "sent":
+                    emails_sent += 1
+                elif delivery_status == "failed":
+                    emails_failed += 1
+
+                db.add(
+                    Notification(
+                        id=email_notif_id,
+                        user_id=user.id,
+                        run_id=run_id,
+                        type="digest",
+                        channel="email",
+                        payload=payload,
+                        idempotency_key=email_idem_key,
+                        sent_at=now,
+                        status=delivery_status,
+                        error=delivery_err,
+                    )
+                )
+                notifications_created += 1
+
+            for match, _ in rows:
+                match.notified_at = now
             db.commit()
+        else:
+            notifications_created += 2
 
         notified_users += 1
-        notifications_created += 1
 
     log_event(
         db,
         run_id,
         "INFO",
         "notify",
-        f"notified_users={notified_users} notifications_created={notifications_created}",
+        f"notified_users={notified_users} notifications_created={notifications_created} emails_sent={emails_sent} emails_failed={emails_failed}",
     )
     return {
         "notified_users": notified_users,
         "notifications_created": notifications_created,
+        "emails_sent": emails_sent,
+        "emails_failed": emails_failed,
     }

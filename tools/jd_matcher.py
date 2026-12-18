@@ -67,6 +67,7 @@ def match_resume_to_job(
     max_retries: int = 3,
     api_key: Optional[str] = None,
     job_facts_text: str = "",
+    models: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Evaluate candidate-to-job fit via Groq, returning score, reasoning, and token usage."""
     if not job_description or len(job_description.strip()) < MIN_LLM_DESCRIPTION_CHARS:
@@ -98,7 +99,7 @@ def match_resume_to_job(
             "tokens_out": 0,
         }
 
-    candidate_models = [
+    candidate_models = list(models) if models else [
         settings.groq_model,
         "openai/gpt-oss-120b",
         "openai/gpt-oss-20b",

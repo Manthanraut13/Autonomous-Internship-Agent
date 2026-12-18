@@ -13,6 +13,7 @@ import { PrivacyPage } from './pages/PrivacyPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SourcesPage } from './pages/SourcesPage';
 import { TrackerPage } from './pages/TrackerPage';
+import { UsagePage } from './pages/UsagePage';
 import './App.css';
 
 export function App() {
@@ -36,16 +37,7 @@ export function App() {
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/account" element={<AccountPage />} />
               <Route path="/sources" element={<SourcesPage />} />
-              <Route
-                path="/usage"
-                element={
-                  <PlaceholderPage
-                    title="Usage & Quota"
-                    phase="Phase 5"
-                    description="View your daily AI match review allocation, token usage history, and bring-your-own Groq API key settings."
-                  />
-                }
-              />
+              <Route path="/usage" element={<UsagePage />} />
               <Route element={<AdminRoute />}>
                 <Route
                   path="/admin"

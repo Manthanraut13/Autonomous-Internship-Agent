@@ -556,10 +556,37 @@ describe('App.tsx routing and PlaceholderPage', () => {
     expect(await screen.findByText('Linear')).toBeInTheDocument();
     first.unmount();
 
+    vi.spyOn(apiModule, 'getUsage').mockResolvedValue({
+      reviews_used_today: 2,
+      daily_quota: 4,
+      remaining_today: 2,
+      resets_at_ist: '2026-12-18T18:30:00+05:30',
+      reset_label: '12:00 AM IST',
+      shared_tokens_used_today: 12000,
+      shared_token_limit: 200000,
+      shared_budget_exhausted: false,
+      has_byo_key: false,
+      byo_key_last4: null,
+      byo_key_validated_at: null,
+    });
+    const saveKeySpy = vi.spyOn(apiModule, 'saveGroqKey').mockResolvedValue({
+      has_byo_key: true,
+      byo_key_last4: '9999',
+      byo_key_validated_at: '2026-12-18T12:00:00Z',
+    });
+
     window.history.pushState({}, '', '/usage');
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Usage & Quota' })).toBeInTheDocument();
-    expect(screen.getByText('Planned for Phase 5')).toBeInTheDocument();
+    expect(await screen.findByText(/AI reviews today: 2 of 4, resets at 12:00 AM IST/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/groq api key/i), {
+      target: { value: 'gsk_test_key_123456789999' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /verify & save key/i }));
+    await waitFor(() => {
+      expect(saveKeySpy).toHaveBeenCalledWith('gsk_test_key_123456789999');
+    });
   });
 
   it('allows admin users on /admin and redirects non-admin users to /matches', async () => {

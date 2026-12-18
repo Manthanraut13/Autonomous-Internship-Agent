@@ -2,8 +2,8 @@
 
 An autonomous internship sourcing, matching, and application-tracking platform built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, **Groq LLMs**, **Supabase Auth/Postgres**, and **React 19 + TypeScript + Vite**.
 
-> **Upgrade Status — v3 Multi-User Upgrade (Phase 4 Complete):**  
-> This repository is executing the multi-user upgrade specified in [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md). **Phases 0–4** are complete: 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract with all 10 company-first ATS/JSON-LD/aggregator/feed adapters, ATS auto-detector, circuit-breaker health tracking, decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`), all 8 modular FastAPI routers, and the Glacial Precision React 19 UI (including `/sources`).
+> **Upgrade Status — v3 Multi-User Upgrade (Phase 5 Complete):**  
+> This repository is executing the multi-user upgrade specified in [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md). **Phases 0–5** are complete: 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract with all 10 company-first ATS/JSON-LD/aggregator/feed adapters, ATS auto-detector, circuit-breaker health tracking, decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`) with dynamic AI quota, 80% budget governor, BYO Groq key encryption, and idempotent email + in-app digests, all 9 modular FastAPI routers, and the Glacial Precision React 19 UI (`/sources`, `/usage`).
 
 ---
 
@@ -14,6 +14,7 @@ An autonomous internship sourcing, matching, and application-tracking platform b
 - [Phase 2 Plain-Language Summary](#phase-2-plain-language-summary)
 - [Phase 3 Plain-Language Summary](#phase-3-plain-language-summary)
 - [Phase 4 Plain-Language Summary](#phase-4-plain-language-summary)
+- [Phase 5 Plain-Language Summary](#phase-5-plain-language-summary)
 - [System Architecture](#system-architecture)
 - [Technical Stack](#technical-stack)
 - [Repository Structure](#repository-structure)
@@ -98,6 +99,16 @@ Phase 4 replaces legacy board scraping with polite, company-first job sourcing, 
 3. **ATS Auto-Detector & CSV Importer (`sources/detector.py`, `scripts/import_companies.py`)**: Scans career pages for ATS embeds, probes the live ATS endpoint to reject false positives, falls back to JSON-LD `JobPosting`, blocks consumer job boards, and imports seed CSVs (`name, careers_url, region, industry`).
 4. **Source & Company Health Circuit Breakers (`sources/health.py`, `pipeline/ingest.py`)**: Marks a source `down` after 3 consecutive failures (with `probe_down_sources()` recovery), marks a company `broken` after 3 consecutive failures, and isolates per-adapter errors so one failing source never fails a run.
 5. **User Suggestions & Sources UI (`routers/sources_companies.py`, `frontend/src/pages/SourcesPage.tsx`)**: `POST /api/companies/suggest` (5/day limit, instant auto-approval for verified ATS/JSON-LD, duplicate detection, or admin queue) wired to the new `/sources` dashboard page with health badges, follow/mute controls, and `"Visit careers page"` fallback links.
+
+---
+
+## Phase 5 Plain-Language Summary
+
+Phase 5 adds the AI Review budget governor, BYO Groq API key flow, and transactional email + in-app digest notifications:
+
+1. **Dynamic Quota & 80% Token Budget Governor (`pipeline/quota.py`, `pipeline/review.py`)**: Computes each user's daily AI review allowance dynamically from remaining shared tokens and active users, stops shared-key reviews at 80% of `GROQ_DAILY_TOKEN_LIMIT` (preserving a 20% reserve), rotates across Groq models with remaining budget, and lets BYO-key users bypass the shared pool.
+2. **BYO Groq Key API & Usage Page (`routers/usage.py`, `frontend/src/pages/UsagePage.tsx`)**: `GET /api/usage`, `PUT /api/keys/groq` (live-tested against Groq, Fernet-encrypted at rest, only `last4` stored/returned), and `DELETE /api/keys/groq`, wired to `/usage` with an inline Groq Console setup guide.
+3. **Idempotent Digest Mailer & In-App Inbox (`tools/digest_mailer.py`, `pipeline/notify.py`)**: Sends HTML/text digests via Resend, SendGrid, or Gmail SMTP with `?ref=digest&nid=<id>` click-tracking links and creates idempotent `in_app` + `email` `Notification` rows so retries never double-send.
 
 ---
 

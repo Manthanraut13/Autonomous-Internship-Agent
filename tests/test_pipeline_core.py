@@ -212,12 +212,12 @@ def test_enrich_match_notify_idempotency_and_retention(db_session):
     m_stats = run_match(db_session, run.id)
     assert m_stats["matches_upserted"] >= 1
 
-    # Notify idempotency
+    # Notify idempotency (in_app + email digest)
     n1 = run_notify(db_session, run.id)
     n2 = run_notify(db_session, run.id)
-    assert n1["notifications_created"] == 1
+    assert n1["notifications_created"] == 2
     assert n2["notifications_created"] == 0
-    assert db_session.query(Notification).count() == 1
+    assert db_session.query(Notification).count() == 2
 
     # Retention keeps saved old job, deletes unmatched old job
     ret = run_retention(db_session, job_days=30)

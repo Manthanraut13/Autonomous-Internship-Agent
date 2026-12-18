@@ -50,6 +50,7 @@ from routers import (
     preferences,
     profile,
     sources_companies,
+    usage,
 )
 
 
@@ -89,6 +90,7 @@ app.include_router(sources_companies.router)
 app.include_router(matches.router)
 app.include_router(notifications.router)
 app.include_router(account.router)
+app.include_router(usage.router)
 
 # Static frontend assets
 dist_dir = os.path.join(BASE_DIR, "frontend", "dist")

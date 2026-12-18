@@ -175,6 +175,26 @@ export interface CompanySuggestResponse {
   reason: string;
 }
 
+export interface UsageResponse {
+  reviews_used_today: number;
+  daily_quota: number;
+  remaining_today: number;
+  resets_at_ist: string;
+  reset_label: string;
+  shared_tokens_used_today: number;
+  shared_token_limit: number;
+  shared_budget_exhausted: boolean;
+  has_byo_key: boolean;
+  byo_key_last4: string | null;
+  byo_key_validated_at: string | null;
+}
+
+export interface GroqKeyResponse {
+  has_byo_key: boolean;
+  byo_key_last4: string | null;
+  byo_key_validated_at: string | null;
+}
+
 export interface MatchJobSummary {
   id?: string;
   title: string;

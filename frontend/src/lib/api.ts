@@ -5,6 +5,7 @@ import type {
   CompaniesQueryParams,
   CompaniesResponse,
   CompanySuggestResponse,
+  GroqKeyResponse,
   InviteRedeemResponse,
   MatchDetail,
   MatchesQueryParams,
@@ -25,6 +26,7 @@ import type {
   ResumeUploadResponse,
   SourcesResponse,
   SourcesUpdateResponse,
+  UsageResponse,
   WatchlistUpdateRequest,
   WatchlistUpdateResponse,
 } from '../types/api';
@@ -270,6 +272,23 @@ export async function suggestCompany(nameOrUrl: string): Promise<CompanySuggestR
   });
 }
 
+export async function getUsage(): Promise<UsageResponse> {
+  return await request<UsageResponse>('/api/usage');
+}
+
+export async function saveGroqKey(apiKey: string): Promise<GroqKeyResponse> {
+  return await request<GroqKeyResponse>('/api/keys/groq', {
+    method: 'PUT',
+    body: { api_key: apiKey },
+  });
+}
+
+export async function deleteGroqKey(): Promise<GroqKeyResponse> {
+  return await request<GroqKeyResponse>('/api/keys/groq', {
+    method: 'DELETE',
+  });
+}
+
 export async function getMatches(params?: MatchesQueryParams): Promise<MatchesResponse> {
   return await request<MatchesResponse>('/api/matches', {
     query: params ? { ...params } : undefined,
@@ -358,6 +377,9 @@ export const api = {
   getCompanies,
   updateWatchlist,
   suggestCompany,
+  getUsage,
+  saveGroqKey,
+  deleteGroqKey,
   getMatches,
   getMatchDetail,
   updateMatchStatus,
