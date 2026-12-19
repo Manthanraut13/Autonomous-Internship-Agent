@@ -43,6 +43,7 @@ from config.settings import settings
 from db.database import init_db
 from routers import (
     account,
+    admin,
     auth_invites,
     health,
     matches,
@@ -91,6 +92,7 @@ app.include_router(matches.router)
 app.include_router(notifications.router)
 app.include_router(account.router)
 app.include_router(usage.router)
+app.include_router(admin.router)
 
 # Static frontend assets
 dist_dir = os.path.join(BASE_DIR, "frontend", "dist")

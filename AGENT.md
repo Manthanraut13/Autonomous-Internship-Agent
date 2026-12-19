@@ -12,8 +12,8 @@ to evolve from a single-user v2 pipeline into a multi-user, company-first
 internship discovery and matching platform hosted on free-tier infrastructure
 (Render web API + SPA, Supabase Postgres + Auth, GitHub Actions workers).
 
-- **Current Phase (Phase 5 Complete — AI Review, Quotas & Notifications)**:
-  Phases 0–5 of `Multi_User_Upgrade_Plan.md` are implemented and verified:
+- **Current Phase (Phase 6 Complete — Admin Console & Analytics)**:
+  Phases 0–6 of `Multi_User_Upgrade_Plan.md` are implemented and verified:
   - **Phase 0**: Database pooling (`pool_size=3, max_overflow=2`, `:6543`
     pooler compatibility), SQLAlchemy 2.0 `DeclarativeBase`, Alembic baseline,
     split `requirements-*.txt`, `USE_PGVECTOR` flag, and `scripts/load_test.py`.
@@ -40,7 +40,9 @@ internship discovery and matching platform hosted on free-tier infrastructure
     transactional digest mailer (`tools/digest_mailer.py`), idempotent
     `in_app` + `email` `pipeline/notify.py`, `routers/usage.py` (`/api/usage`,
     `/api/keys/groq`), and `/usage` (`UsagePage.tsx`).
-- **Next Phase**: Phase 6 (Admin console & analytics).
+  - **Phase 6**: Watchdog alerts (`pipeline/watchdog.py`, `watchdog.yml`),
+    role-gated `routers/admin.py` (`/api/admin/*`), and `AdminPage.tsx`.
+- **Next Phase**: Phase 7 (Hardening & beta launch).
 - Architecture and roadmap: `Multi_User_Upgrade_Plan.md`
 - Usage and setup: `README.md`
 - Pipeline detail: `DOCUMENTATION.md`

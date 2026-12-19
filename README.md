@@ -2,8 +2,8 @@
 
 An autonomous internship sourcing, matching, and application-tracking platform built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, **Groq LLMs**, **Supabase Auth/Postgres**, and **React 19 + TypeScript + Vite**.
 
-> **Upgrade Status — v3 Multi-User Upgrade (Phase 5 Complete):**  
-> This repository is executing the multi-user upgrade specified in [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md). **Phases 0–5** are complete: 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract with all 10 company-first ATS/JSON-LD/aggregator/feed adapters, ATS auto-detector, circuit-breaker health tracking, decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`) with dynamic AI quota, 80% budget governor, BYO Groq key encryption, and idempotent email + in-app digests, all 9 modular FastAPI routers, and the Glacial Precision React 19 UI (`/sources`, `/usage`).
+> **Upgrade Status — v3 Multi-User Upgrade (Phase 6 Complete):**  
+> This repository is executing the multi-user upgrade specified in [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md). **Phases 0–6** are complete: 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract with all 10 company-first ATS/JSON-LD/aggregator/feed adapters, ATS auto-detector, circuit-breaker health tracking, decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`) with dynamic AI quota, 80% budget governor, BYO Groq key encryption, idempotent email + in-app digests, watchdog alerts, all 10 modular FastAPI routers (including `/api/admin/*`), and the Glacial Precision React 19 UI (`/sources`, `/usage`, `/admin`).
 
 ---
 
@@ -15,6 +15,7 @@ An autonomous internship sourcing, matching, and application-tracking platform b
 - [Phase 3 Plain-Language Summary](#phase-3-plain-language-summary)
 - [Phase 4 Plain-Language Summary](#phase-4-plain-language-summary)
 - [Phase 5 Plain-Language Summary](#phase-5-plain-language-summary)
+- [Phase 6 Plain-Language Summary](#phase-6-plain-language-summary)
 - [System Architecture](#system-architecture)
 - [Technical Stack](#technical-stack)
 - [Repository Structure](#repository-structure)
@@ -109,6 +110,16 @@ Phase 5 adds the AI Review budget governor, BYO Groq API key flow, and transacti
 1. **Dynamic Quota & 80% Token Budget Governor (`pipeline/quota.py`, `pipeline/review.py`)**: Computes each user's daily AI review allowance dynamically from remaining shared tokens and active users, stops shared-key reviews at 80% of `GROQ_DAILY_TOKEN_LIMIT` (preserving a 20% reserve), rotates across Groq models with remaining budget, and lets BYO-key users bypass the shared pool.
 2. **BYO Groq Key API & Usage Page (`routers/usage.py`, `frontend/src/pages/UsagePage.tsx`)**: `GET /api/usage`, `PUT /api/keys/groq` (live-tested against Groq, Fernet-encrypted at rest, only `last4` stored/returned), and `DELETE /api/keys/groq`, wired to `/usage` with an inline Groq Console setup guide.
 3. **Idempotent Digest Mailer & In-App Inbox (`tools/digest_mailer.py`, `pipeline/notify.py`)**: Sends HTML/text digests via Resend, SendGrid, or Gmail SMTP with `?ref=digest&nid=<id>` click-tracking links and creates idempotent `in_app` + `email` `Notification` rows so retries never double-send.
+
+---
+
+## Phase 6 Plain-Language Summary
+
+Phase 6 delivers the role-gated Admin Console, operational analytics, and automated SRE watchdog alerts:
+
+1. **Watchdog & Alerting (`pipeline/watchdog.py`, `.github/workflows/watchdog.yml`)**: Checks daily for missed pipeline runs (`> 26h` since last success), `down` sources, `>= 80%` shared Groq token usage, and Postgres DB size `>= 350 MB`, emailing `ADMIN_EMAILS` and logging to `audit_log`.
+2. **Role-Gated Admin API (`routers/admin.py`)**: Exposes `/api/admin/overview`, `/users`, `/invites`, `/sources`, `/companies` (CSV import, re-detect, suggestions review), `/runs` (with JSON/SSE `/events` and GitHub workflow dispatch `/trigger`), `/llm-usage`, `/infra`, and `/audit` behind `require_admin`.
+3. **Admin Console UI (`frontend/src/pages/AdminPage.tsx`)**: Tabbed Glacial Precision admin console for Overview KPIs, User moderation, Invite generation, Source/Company operations, Pipeline run logs, LLM & Infra health, and Audit logs.
 
 ---
 

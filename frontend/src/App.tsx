@@ -4,10 +4,10 @@ import { Layout } from './components/Layout';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
 import { AccountPage } from './pages/AccountPage';
+import { AdminPage } from './pages/AdminPage';
 import { LoginPage } from './pages/LoginPage';
 import { MatchesInboxPage } from './pages/MatchesInboxPage';
 import { OnboardingWizard } from './pages/onboarding/OnboardingWizard';
-import { PlaceholderPage } from './pages/PlaceholderPage';
 import { PreferencesPage } from './pages/PreferencesPage';
 import { PrivacyPage } from './pages/PrivacyPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -39,26 +39,8 @@ export function App() {
               <Route path="/sources" element={<SourcesPage />} />
               <Route path="/usage" element={<UsagePage />} />
               <Route element={<AdminRoute />}>
-                <Route
-                  path="/admin"
-                  element={
-                    <PlaceholderPage
-                      title="Admin Console"
-                      phase="Phase 6"
-                      description="Manage invite codes, user accounts, source health, company verification queue, and scheduled worker runs."
-                    />
-                  }
-                />
-                <Route
-                  path="/admin/*"
-                  element={
-                    <PlaceholderPage
-                      title="Admin Console"
-                      phase="Phase 6"
-                      description="Manage invite codes, user accounts, source health, company verification queue, and scheduled worker runs."
-                    />
-                  }
-                />
+                <Route path="/admin" element={<AdminPage />} />
+                <Route path="/admin/*" element={<AdminPage />} />
               </Route>
             </Route>
           </Route>

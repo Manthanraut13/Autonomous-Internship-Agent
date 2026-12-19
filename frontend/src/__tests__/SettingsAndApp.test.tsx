@@ -590,12 +590,25 @@ describe('App.tsx routing and PlaceholderPage', () => {
   });
 
   it('allows admin users on /admin and redirects non-admin users to /matches', async () => {
+    vi.spyOn(apiModule, 'getAdminOverview').mockResolvedValue({
+      signups_total: 12,
+      active_users: 10,
+      dau: 5,
+      wau: 9,
+      onboarding_completion_pct: 83.3,
+      matches_viewed: 40,
+      matches_saved: 8,
+      matches_applied: 3,
+      digest_clicks: 6,
+      error_rate_pct: 0,
+      active_alerts: [],
+    });
     Object.assign(appAuthState, makeAuthValue({ me: makeMe({ role: 'admin' }) }));
     window.history.pushState({}, '', '/admin');
     const adminRender = render(<App />);
 
     expect(await screen.findByRole('heading', { name: 'Admin Console' })).toBeInTheDocument();
-    expect(screen.getByText('Planned for Phase 6')).toBeInTheDocument();
+    expect(await screen.findByText('Total Signups')).toBeInTheDocument();
     adminRender.unmount();
 
     Object.assign(appAuthState, makeAuthValue({ me: makeMe({ role: 'user' }) }));

@@ -1,0 +1,29 @@
+name: Pipeline Watchdog
+
+on:
+  schedule:
+    # Check once daily at 06:00 UTC (11:30 AM IST) for missed runs, down sources, and budget alerts
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - name: Install dependencies
+        run: pip install -r requirements-web.txt
+      - name: Run Watchdog
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DB_USE_NULLPOOL: "true"
+          ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
+          EMAIL_API_KEY: ${{ secrets.EMAIL_API_KEY }}
+          EMAIL_FROM_ADDRESS: ${{ secrets.EMAIL_FROM_ADDRESS }}
+          GROQ_DAILY_TOKEN_LIMIT: ${{ secrets.GROQ_DAILY_TOKEN_LIMIT || '200000' }}
+        run: python -m pipeline.watchdog

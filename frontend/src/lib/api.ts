@@ -289,6 +289,116 @@ export async function deleteGroqKey(): Promise<GroqKeyResponse> {
   });
 }
 
+export async function getAdminOverview(): Promise<Record<string, unknown>> {
+  return await request<Record<string, unknown>>('/api/admin/overview');
+}
+
+export async function getAdminUsers(): Promise<{ items: Array<Record<string, unknown>>; total: number }> {
+  return await request('/api/admin/users');
+}
+
+export async function updateAdminUserStatus(
+  userId: string,
+  status: 'active' | 'paused' | 'banned',
+): Promise<{ id: string; status: string }> {
+  return await request(`/api/admin/users/${userId}/status`, {
+    method: 'PATCH',
+    body: { status },
+  });
+}
+
+export async function getAdminInvites(): Promise<{ items: Array<Record<string, unknown>>; total: number }> {
+  return await request('/api/admin/invites');
+}
+
+export async function createAdminInvite(payload: {
+  max_uses: number;
+  expires_in_days?: number;
+  note?: string;
+}): Promise<Record<string, unknown>> {
+  return await request('/api/admin/invites', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function revokeAdminInvite(inviteId: string): Promise<{ id: string; revoked: boolean }> {
+  return await request(`/api/admin/invites/${inviteId}/revoke`, { method: 'POST' });
+}
+
+export async function getAdminSources(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return await request('/api/admin/sources');
+}
+
+export async function toggleAdminSource(
+  sourceKey: string,
+  globallyEnabled: boolean,
+): Promise<{ key: string; globally_enabled: boolean }> {
+  return await request(`/api/admin/sources/${sourceKey}`, {
+    method: 'PATCH',
+    body: { globally_enabled: globallyEnabled },
+  });
+}
+
+export async function probeAdminSource(sourceKey: string): Promise<{ key: string; healthy: boolean; status: string }> {
+  return await request(`/api/admin/sources/${sourceKey}/probe`, { method: 'POST' });
+}
+
+export async function getAdminCompanies(statusFilter?: string): Promise<{ items: Array<Record<string, unknown>>; total: number }> {
+  return await request('/api/admin/companies', {
+    query: statusFilter ? { status: statusFilter } : undefined,
+  });
+}
+
+export async function importAdminCompaniesCsv(csvText: string, runDetection = false): Promise<Record<string, number>> {
+  return await request('/api/admin/companies/import', {
+    method: 'POST',
+    body: { csv_text: csvText, run_detection: runDetection },
+  });
+}
+
+export async function redetectAdminCompany(companyId: string): Promise<Record<string, unknown>> {
+  return await request(`/api/admin/companies/${companyId}/redetect`, { method: 'POST' });
+}
+
+export async function getAdminSuggestions(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return await request('/api/admin/suggestions');
+}
+
+export async function reviewAdminSuggestion(
+  suggestionId: string,
+  action: 'approve' | 'reject',
+): Promise<{ id: string; status: string }> {
+  return await request(`/api/admin/suggestions/${suggestionId}/review`, {
+    method: 'POST',
+    body: { action },
+  });
+}
+
+export async function getAdminRuns(): Promise<{ gh_minutes_this_month: number; items: Array<Record<string, unknown>> }> {
+  return await request('/api/admin/runs');
+}
+
+export async function getAdminRunEvents(runId: string): Promise<{ run_id: string; items: Array<Record<string, unknown>> }> {
+  return await request(`/api/admin/runs/${runId}/events`);
+}
+
+export async function triggerAdminPipelineRun(): Promise<{ triggered: boolean; repo: string }> {
+  return await request('/api/admin/runs/trigger', { method: 'POST' });
+}
+
+export async function getAdminLlmUsage(): Promise<Record<string, unknown>> {
+  return await request('/api/admin/llm-usage');
+}
+
+export async function getAdminInfra(): Promise<Record<string, unknown>> {
+  return await request('/api/admin/infra');
+}
+
+export async function getAdminAudit(): Promise<{ items: Array<Record<string, unknown>> }> {
+  return await request('/api/admin/audit');
+}
+
 export async function getMatches(params?: MatchesQueryParams): Promise<MatchesResponse> {
   return await request<MatchesResponse>('/api/matches', {
     query: params ? { ...params } : undefined,
@@ -380,6 +490,26 @@ export const api = {
   getUsage,
   saveGroqKey,
   deleteGroqKey,
+  getAdminOverview,
+  getAdminUsers,
+  updateAdminUserStatus,
+  getAdminInvites,
+  createAdminInvite,
+  revokeAdminInvite,
+  getAdminSources,
+  toggleAdminSource,
+  probeAdminSource,
+  getAdminCompanies,
+  importAdminCompaniesCsv,
+  redetectAdminCompany,
+  getAdminSuggestions,
+  reviewAdminSuggestion,
+  getAdminRuns,
+  getAdminRunEvents,
+  triggerAdminPipelineRun,
+  getAdminLlmUsage,
+  getAdminInfra,
+  getAdminAudit,
   getMatches,
   getMatchDetail,
   updateMatchStatus,
