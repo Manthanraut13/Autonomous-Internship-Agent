@@ -20,11 +20,13 @@ from auth.dependencies import require_active_user
 from db.database import get_db
 from db.models import AuditLog, User, UserApiKey
 from pipeline.quota import get_usage_summary
+from tools.auth_guard import SlidingWindowRateLimiter
 from tools.crypto import encrypt_secret, mask_last4
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["usage", "keys"])
+_key_update_limiter = SlidingWindowRateLimiter(max_failures=10, window_secs=900.0)
 
 
 def _utcnow() -> datetime:
@@ -83,6 +85,12 @@ def upsert_groq_key(
     db: Session = Depends(get_db),
 ):
     """Validate, Fernet-encrypt, and store the user's BYO Groq API key."""
+    if not _key_update_limiter.record_attempt(str(user.id)):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many API key verification attempts. Please wait 15 minutes and try again.",
+        )
+
     raw_key = payload.api_key.strip()
     if not raw_key.startswith("gsk_"):
         raise HTTPException(

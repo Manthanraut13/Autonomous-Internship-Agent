@@ -12,8 +12,8 @@ to evolve from a single-user v2 pipeline into a multi-user, company-first
 internship discovery and matching platform hosted on free-tier infrastructure
 (Render web API + SPA, Supabase Postgres + Auth, GitHub Actions workers).
 
-- **Current Phase (Phase 6 Complete — Admin Console & Analytics)**:
-  Phases 0–6 of `Multi_User_Upgrade_Plan.md` are implemented and verified:
+- **Current Phase (Phases 0–7 Complete — Ready for Beta Launch)**:
+  All 7 phases of `Multi_User_Upgrade_Plan.md` are implemented and verified:
   - **Phase 0**: Database pooling (`pool_size=3, max_overflow=2`, `:6543`
     pooler compatibility), SQLAlchemy 2.0 `DeclarativeBase`, Alembic baseline,
     split `requirements-*.txt`, `USE_PGVECTOR` flag, and `scripts/load_test.py`.
@@ -42,7 +42,10 @@ internship discovery and matching platform hosted on free-tier infrastructure
     `/api/keys/groq`), and `/usage` (`UsagePage.tsx`).
   - **Phase 6**: Watchdog alerts (`pipeline/watchdog.py`, `watchdog.yml`),
     role-gated `routers/admin.py` (`/api/admin/*`), and `AdminPage.tsx`.
-- **Next Phase**: Phase 7 (Hardening & beta launch).
+  - **Phase 7**: Defensive HTTP security headers (`main.py`), BYO key rate
+    limiting (`routers/usage.py`), nightly backup export & verified restore
+    (`scripts/backup_export.py`, `backup.yml`), and failure-drill/fuzzing
+    tests (`tests/test_phase7_hardening.py`).
 - Architecture and roadmap: `Multi_User_Upgrade_Plan.md`
 - Usage and setup: `README.md`
 - Pipeline detail: `DOCUMENTATION.md`

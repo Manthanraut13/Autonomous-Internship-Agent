@@ -2,8 +2,8 @@
 
 An autonomous internship sourcing, matching, and application-tracking platform built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, **Groq LLMs**, **Supabase Auth/Postgres**, and **React 19 + TypeScript + Vite**.
 
-> **Upgrade Status — v3 Multi-User Upgrade (Phase 6 Complete):**  
-> This repository is executing the multi-user upgrade specified in [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md). **Phases 0–6** are complete: 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract with all 10 company-first ATS/JSON-LD/aggregator/feed adapters, ATS auto-detector, circuit-breaker health tracking, decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`) with dynamic AI quota, 80% budget governor, BYO Groq key encryption, idempotent email + in-app digests, watchdog alerts, all 10 modular FastAPI routers (including `/api/admin/*`), and the Glacial Precision React 19 UI (`/sources`, `/usage`, `/admin`).
+> **Upgrade Status — v3 Multi-User Upgrade Complete (Phases 0–7):**  
+> This repository has completed all 7 phases of [`Multi_User_Upgrade_Plan.md`](Multi_User_Upgrade_Plan.md): 16 multi-user tables + RLS, Supabase JWT auth + atomic invites, hardened PII-stripping resume parser, `SourceAdapter` contract with all 10 company-first ATS/JSON-LD/aggregator/feed adapters, ATS auto-detector, circuit-breaker health tracking, decoupled 5-stage pipeline (`INGEST` → `ENRICH` → `MATCH` → `REVIEW` → `NOTIFY` + `retention`) with dynamic AI quota, 80% budget governor, BYO Groq key encryption, idempotent email + in-app digests, watchdog alerts, nightly backup export/restore, all 10 modular FastAPI routers (with defensive security headers & rate limiting), and the Glacial Precision React 19 UI (`/sources`, `/usage`, `/admin`).
 
 ---
 
@@ -16,6 +16,7 @@ An autonomous internship sourcing, matching, and application-tracking platform b
 - [Phase 4 Plain-Language Summary](#phase-4-plain-language-summary)
 - [Phase 5 Plain-Language Summary](#phase-5-plain-language-summary)
 - [Phase 6 Plain-Language Summary](#phase-6-plain-language-summary)
+- [Phase 7 Plain-Language Summary](#phase-7-plain-language-summary)
 - [System Architecture](#system-architecture)
 - [Technical Stack](#technical-stack)
 - [Repository Structure](#repository-structure)
@@ -120,6 +121,16 @@ Phase 6 delivers the role-gated Admin Console, operational analytics, and automa
 1. **Watchdog & Alerting (`pipeline/watchdog.py`, `.github/workflows/watchdog.yml`)**: Checks daily for missed pipeline runs (`> 26h` since last success), `down` sources, `>= 80%` shared Groq token usage, and Postgres DB size `>= 350 MB`, emailing `ADMIN_EMAILS` and logging to `audit_log`.
 2. **Role-Gated Admin API (`routers/admin.py`)**: Exposes `/api/admin/overview`, `/users`, `/invites`, `/sources`, `/companies` (CSV import, re-detect, suggestions review), `/runs` (with JSON/SSE `/events` and GitHub workflow dispatch `/trigger`), `/llm-usage`, `/infra`, and `/audit` behind `require_admin`.
 3. **Admin Console UI (`frontend/src/pages/AdminPage.tsx`)**: Tabbed Glacial Precision admin console for Overview KPIs, User moderation, Invite generation, Source/Company operations, Pipeline run logs, LLM & Infra health, and Audit logs.
+
+---
+
+## Phase 7 Plain-Language Summary
+
+Phase 7 hardens the platform for invite-only beta launch:
+
+1. **Defensive Security Headers & Rate Limiting (`main.py`, `routers/usage.py`, `routers/profile.py`, `routers/auth_invites.py`)**: Adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin` middleware alongside sliding-window rate limiters on invite redemption, resume uploads, and BYO Groq key verification.
+2. **Nightly Backup Export & Verified Restore (`scripts/backup_export.py`, `.github/workflows/backup.yml`)**: Exports core multi-user tables nightly (never exporting `user_api_keys` secrets) with an idempotent `restore_backup_json()` verified by round-trip tests.
+3. **Failure Drills & Fuzzing Suite (`tests/test_phase7_hardening.py`)**: Verifies cross-user isolation, upload fuzzing (bad magic bytes, empty/corrupt PDFs), rate-limit `429`s, and graceful degradation when Groq or the email provider is down.
 
 ---
 

@@ -1,0 +1,30 @@
+name: Nightly Database Backup
+
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - name: Install dependencies
+        run: pip install -r requirements-web.txt
+      - name: Export backup JSON
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DB_USE_NULLPOOL: "true"
+        run: python -m scripts.backup_export --output backup_export.json
+      - name: Upload private workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-db-backup-${{ github.run_id }}
+          path: backup_export.json
+          retention-days: 30
