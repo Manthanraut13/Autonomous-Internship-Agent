@@ -68,6 +68,7 @@ def verify_supabase_jwt(token: str) -> SupabaseClaims:
                 secret,
                 algorithms=[alg],
                 audience="authenticated",
+                leeway=60,
                 options={"require": ["exp", "sub"]},
             )
         else:
@@ -83,6 +84,7 @@ def verify_supabase_jwt(token: str) -> SupabaseClaims:
                 signing_key.key,
                 algorithms=[alg],
                 audience="authenticated",
+                leeway=60,
                 options={"require": ["exp", "sub"]},
             )
     except HTTPException:

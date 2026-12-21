@@ -35,7 +35,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setMe(null);
         setError(null);
         if (supabase) {
-          await supabase.auth.signOut().catch(() => undefined);
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
         }
         return null;
       }
