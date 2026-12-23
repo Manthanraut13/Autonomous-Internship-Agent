@@ -39,12 +39,6 @@ def run_cli(
 ) -> Dict[str, Any]:
     """Execute one or all stages of the v3 pipeline."""
     from db.database import get_db_context, init_db
-    from pipeline.enrich import run_enrich
-    from pipeline.ingest import run_ingest
-    from pipeline.match import run_match
-    from pipeline.notify import run_notify
-    from pipeline.retention import run_retention
-    from pipeline.review import run_review
     from pipeline.run_manager import WallClockBudget, finish_run, load_or_start_run
 
     init_db()
@@ -69,16 +63,28 @@ def run_cli(
 
         try:
             if stage in ("ingest", "all"):
+                from pipeline.ingest import run_ingest
+
                 summary["ingest"] = run_ingest(db, active_run_id, target_sources=sources, dry_run=dry_run)
             if stage in ("enrich", "all") and not budget.should_stop_hard():
+                from pipeline.enrich import run_enrich
+
                 summary["enrich"] = run_enrich(db, active_run_id)
             if stage in ("match", "all") and not budget.should_stop_hard():
+                from pipeline.match import run_match
+
                 summary["match"] = run_match(db, active_run_id)
             if stage in ("review", "all") and not budget.should_stop_hard():
+                from pipeline.review import run_review
+
                 summary["review"] = run_review(db, active_run_id, budget=budget)
             if stage in ("notify", "all"):
+                from pipeline.notify import run_notify
+
                 summary["notify"] = run_notify(db, active_run_id, budget=budget, dry_run=dry_run)
             if stage in ("retention", "all") and not dry_run:
+                from pipeline.retention import run_retention
+
                 summary["retention"] = run_retention(db)
 
             final_status = "partial" if budget.should_stop_hard() else "completed"

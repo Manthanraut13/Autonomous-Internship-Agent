@@ -23,7 +23,8 @@ python-dotenv
 PyJWT[crypto]
 cryptography
 
-# Lightweight PDF text extraction & HTTP client
+# Lightweight PDF text extraction, HTML parsing & HTTP client
 PyMuPDF
+beautifulsoup4
 httpx
 requests
