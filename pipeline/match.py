@@ -18,6 +18,7 @@ from pipeline.quick_matcher import compute_quick_score, passes_hard_filters
 from pipeline.run_manager import log_event
 
 DEFAULT_TOP_N = 40
+FALLBACK_TOP_N = 10
 
 
 def _utcnow() -> datetime:
@@ -47,20 +48,43 @@ def run_match(
 
     users_matched = 0
     matches_upserted = 0
+    fallback_users = 0
 
     for user, pref, profile in active_users:
         min_score = pref.min_quick_score if pref.min_quick_score is not None else 40.0
         scored: List[Tuple[float, Job]] = []
+        hard_filtered_all: List[Tuple[float, Job]] = []
 
         for job, fact in job_rows:
             if not passes_hard_filters(job, fact, pref, profile):
                 continue
             score = compute_quick_score(job, fact, pref, profile)
+            hard_filtered_all.append((score, job))
             if score >= min_score:
                 scored.append((score, job))
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
         top_candidates = scored[:top_n]
+
+        # Fallback only when strict matching yields 0 results on a non-empty job pool
+        if not top_candidates and job_rows:
+            fallback_users += 1
+            if hard_filtered_all:
+                hard_filtered_all.sort(key=lambda pair: pair[0], reverse=True)
+                top_candidates = hard_filtered_all[:FALLBACK_TOP_N]
+            else:
+                muted_ids = {str(x) for x in (pref.muted_company_ids or [])}
+                excluded_cos = {str(c).strip().lower() for c in (pref.exclude_companies or []) if str(c).strip()}
+                relaxed: List[Tuple[float, Job]] = []
+                for job, fact in job_rows:
+                    if job.company_id and str(job.company_id) in muted_ids:
+                        continue
+                    if (job.company or "").strip().lower() in excluded_cos:
+                        continue
+                    relaxed.append((compute_quick_score(job, fact, pref, profile), job))
+                relaxed.sort(key=lambda pair: pair[0], reverse=True)
+                top_candidates = relaxed[:FALLBACK_TOP_N]
+
         if top_candidates:
             users_matched += 1
 
@@ -92,6 +116,10 @@ def run_match(
         run_id,
         "INFO",
         "match",
-        f"users_matched={users_matched} matches_upserted={matches_upserted}",
+        f"users_matched={users_matched} matches_upserted={matches_upserted} fallback_users={fallback_users}",
     )
-    return {"users_matched": users_matched, "matches_upserted": matches_upserted}
+    return {
+        "users_matched": users_matched,
+        "matches_upserted": matches_upserted,
+        "fallback_users": fallback_users,
+    }

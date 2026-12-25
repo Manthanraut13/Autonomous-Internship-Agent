@@ -20,6 +20,17 @@ from sources.detector import detect_company_ats, extract_domain
 from sources.http_client import PoliteHttpClient
 
 
+_SHARED_ATS_HOSTS = {
+    "boards.greenhouse.io",
+    "job-boards.greenhouse.io",
+    "jobs.lever.co",
+    "jobs.ashbyhq.com",
+    "jobs.smartrecruiters.com",
+    "careers.smartrecruiters.com",
+    "apply.workable.com",
+}
+
+
 def import_companies_csv(
     db: Session,
     csv_text: str,
@@ -40,8 +51,10 @@ def import_companies_csv(
 
         domain = extract_domain(careers_url) if careers_url else None
         existing = None
-        if domain:
+        if domain and domain not in _SHARED_ATS_HOSTS:
             existing = db.query(Company).filter(Company.domain == domain).first()
+        if existing is None and careers_url:
+            existing = db.query(Company).filter(Company.careers_url == careers_url).first()
         if existing is None:
             existing = db.query(Company).filter(Company.name.ilike(name)).first()
         if existing is not None:

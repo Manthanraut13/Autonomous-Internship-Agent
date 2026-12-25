@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -14,8 +15,13 @@ import { AuthContext, type AuthContextValue } from './authContextValue';
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [me, setMe] = useState<MeResponse | null>(null);
+  const meRef = useRef<MeResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    meRef.current = me;
+  }, [me]);
 
   const loadMe = useCallback(async (activeSession: Session | null): Promise<MeResponse | null> => {
     if (!activeSession) {
@@ -92,12 +98,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const {
       data: { subscription },
     } = client.auth.onAuthStateChange(
-      (_event: AuthChangeEvent, nextSession: Session | null) => {
+      (event: AuthChangeEvent, nextSession: Session | null) => {
         if (!active) {
           return;
         }
+        // init() already handles the initial session load
+        if (event === 'INITIAL_SESSION') {
+          return;
+        }
         setSession(nextSession);
-        setLoading(true);
+        if (!nextSession) {
+          setMe(null);
+          setError(null);
+          setLoading(false);
+          return;
+        }
+        // Do not unmount the dashboard with a full-screen spinner on token refresh / tab refocus
+        const sameLoadedUser =
+          meRef.current !== null && meRef.current.id === nextSession.user?.id;
+        if (!sameLoadedUser) {
+          setLoading(true);
+        }
         void loadMe(nextSession).finally(() => {
           if (active) {
             setLoading(false);

@@ -143,7 +143,7 @@ export function AdminPage() {
     if (!csvText.trim()) return;
     setNotice(null);
     try {
-      const stats = await importAdminCompaniesCsv(csvText, false);
+      const stats = await importAdminCompaniesCsv(csvText, true);
       setCsvText('');
       setNotice(`Imported ${stats.imported ?? 0} companies (skipped ${stats.skipped_duplicate ?? 0} duplicates).`);
       await loadTab('sources');
